@@ -52,6 +52,14 @@ export default defineConfig(async () => {
                   ESCALATION_DELAY_MINUTES: "240",
                   TIME_ZONE: "Australia/Sydney",
                   ALERTS_CHANNEL_ID: "alerts-1",
+                  // Blank, as in the template: otherwise a real Deployment's
+                  // .dev.vars in this folder fills them in (#137).
+                  SHIFT_DATE_QUESTION_ID: "",
+                  QUIET_HOURS_ENABLED: "",
+                  EXCLUDED_ADMIN_IDS: "",
+                  REMINDER_TASK_ENABLED: "",
+                  TASK_BOARD_ID: "",
+                  CT_PUBLISHER_NAME: "",
                 },
               },
             }),
