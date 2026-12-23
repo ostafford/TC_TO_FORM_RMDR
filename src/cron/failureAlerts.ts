@@ -11,7 +11,7 @@
  *    clear, once it lifts, lists the sends skipped as more than an hour late.
  *  - webhook: clock-outs not arriving. The sweep found 3 or more Shift
  *    Segments the webhook missed in 24 hours, or no webhook arrived for 24
- *    hours while Shifts happened.
+ *    hours and the sweep found any it should have told us of.
  *  - allowance: less than 20% of the account's daily API allowance is left.
  *
  * Each alert and all clear is claimed in D1 before it's posted, and marked
@@ -163,12 +163,17 @@ async function sweep(deps: DueStepDeps): Promise<Standing> {
 /**
  * Clock-outs not arriving. A Deployment that has never had a webhook counts
  * as silent once it has watched for the whole window.
+ *
+ * Silence only counts once the sweep has found a Shift the webhook missed. A
+ * Shift we know of isn't enough: one an Admin entered in advance was delivered
+ * then, and nothing more is due when it's worked (#135). With the sweep down
+ * too, its own alert is the one that says so.
  */
 async function webhook(deps: DueStepDeps): Promise<Standing> {
   const { now } = deps;
   const h = await deps.store.webhookHealth(now, WEBHOOK_WINDOW_SECONDS);
   const quietSince = h.lastDelivery ?? h.watchingSince;
-  const silent = h.activity && quietSince !== null && now - quietSince >= WEBHOOK_WINDOW_SECONDS;
+  const silent = h.missed > 0 && quietSince !== null && now - quietSince >= WEBHOOK_WINDOW_SECONDS;
   if (silent) return { alert: clockOutsNotArriving({ silentHours: Math.floor((now - quietSince) / 3600) }) };
   if (h.missed >= WEBHOOK_MISSED_LIMIT) return { alert: clockOutsNotArriving({ missed: h.missed }) };
   return "recovered";
