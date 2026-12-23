@@ -132,7 +132,7 @@ export function settingGone(input: { setting: GoneSetting; id: string }): string
 
 /**
  * ALERT · CLOCK-OUTS NOT ARRIVING (#34): the sweep keeps finding Shifts the
- * webhook missed, or no webhook has arrived for 24 hours while Shifts happened.
+ * webhook missed, or no webhook has arrived for 24 hours and the sweep found any it missed.
  */
 export function clockOutsNotArriving(input: { missed: number } | { silentHours: number }): string {
   const what = "missed" in input ? `Missed: ${input.missed} in the last 24 hours` : `Since: ${input.silentHours} hours`;

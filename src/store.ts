@@ -191,8 +191,6 @@ export interface WebhookHealth {
    * window (#85): a Shift with breaks counts once, however many segments.
    */
   missed: number;
-  /** Whether any Shift Segment started or ended in the window. */
-  activity: boolean;
   /** When the first Shift was recorded: how long the Deployment has been watching. */
   watchingSince: number | null;
 }
@@ -1240,15 +1238,13 @@ export class WorkList {
                 (SELECT COUNT(DISTINCT COALESCE(ss.shift_id, f.time_activity_id))
                  FROM sweep_finds f LEFT JOIN shift_segments ss ON ss.time_activity_id = f.time_activity_id
                  WHERE f.kind = 'segment' AND f.found_at > ?1) AS missed,
-                EXISTS (SELECT 1 FROM shift_segments WHERE start_at > ?1 OR end_at > ?1) AS activity,
                 (SELECT MIN(created_at) FROM shifts) AS watching_since`,
       )
       .bind(from, CLOCK_OUTS)
-      .first<{ last_delivery: number | null; missed: number; activity: number; watching_since: number | null }>();
+      .first<{ last_delivery: number | null; missed: number; watching_since: number | null }>();
     return {
       lastDelivery: r?.last_delivery ?? null,
       missed: r?.missed ?? 0,
-      activity: !!r?.activity,
       watchingSince: r?.watching_since ?? null,
     };
   }

@@ -366,6 +366,18 @@ describe("clock-outs not arriving", () => {
     expect(posts().filter((t) => t.includes("CLOCK-OUTS"))).toEqual([]);
   });
 
+  it.each([
+    ["still to come", 48, 56],
+    ["worked in those 24 hours", 14, 22],
+  ])("stays quiet when no webhook arrives for 24 hours and the only Shift was entered in advance: %s (#135)", async (_, from, to) => {
+    const [start, end] = [START + from * HOUR, START + to * HOUR];
+    h.ct.addTimeClock(CLOCK).addRecord({ ...record(JORDAN.userId, "ta-ahead", start, end), modifiedAt: START });
+    const added = timeActivity({ eventType: "admin_add", userId: JORDAN.userId, id: "ta-ahead", start, end });
+    await h.webhook({ ...added, eventTimestamp: START });
+    for (let t = START + HOUR; t <= START + 26 * HOUR; t += HOUR) await h.tick(t);
+    expect(posts().filter((t) => t.includes("CLOCK-OUTS"))).toEqual([]);
+  });
+
   it("stays quiet for 2 missed, or a quiet day with no Shifts", async () => {
     h.ct.addTimeClock(CLOCK);
     for (const [i, u] of [JORDAN, AVERY].entries()) h.ct.addRecord(record(u.userId, `ta-${i}`, START, END));
