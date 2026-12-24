@@ -33,7 +33,7 @@ Also seen in the same test:
 
 ## What it means for the Worker
 
-- **Admins are picked up correctly.** `isAdmin` (`src/escalation/recipients.ts`) takes `manager` and `owner`, the values an accepted Admin and an owner have live. The setup wizard's recipients list uses the same function. No Escalation was sent as part of the test.
+- **Admins are picked up correctly.** `isAdmin` (`src/escalation/recipients.ts`) takes `manager` and `owner`, the values an accepted Admin and an owner have live. The setup wizard's recipients list uses the same function. The test covered the value only, not an Escalation reaching a new Admin.
 - **A blank direct manager is already handled.** `directManagerId` finds no `directManager` entry and returns `null`, so the Escalation goes to Admins only, as the Spec says.
 - **A second `directManager` field isn't handled.** `directManagerId` reads the first `directManager` entry it finds. An account with two such fields (say "Direct manager" and "Site manager") would escalate to whichever comes first. The Spec doesn't say what should happen; see the follow-up issue linked from #128.
 - **A direct manager who isn't an Admin** is still escalated to, which is what the Spec asks: they're added as the direct manager, not as an Admin.
