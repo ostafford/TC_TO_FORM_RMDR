@@ -231,6 +231,12 @@ describe("where-to-find text with HTML characters", () => {
     expect(dms).toHaveLength(2); // the Reminder and the tick DM
     for (const text of dms) expect(text).toContain("\nWhere: Forms > Site & Yard <new>\n\n");
   });
+
+  it("is cut before it's escaped when it's long, so the task never shows half an entity", async () => {
+    setUp({ ...ON, WHERE_TO_FIND: "W".repeat(97) + "&<>&<>" });
+    await reminded();
+    expect(theTask()[0]?.description?.content).toContain(`<br>Where: ${"W".repeat(97)}&amp;&lt;…<br><br>Closes`);
+  });
 });
 
 describe("removing it", () => {

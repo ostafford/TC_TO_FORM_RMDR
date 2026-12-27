@@ -17,7 +17,7 @@ Research for #127 (Spec #19, "Check at build", Chat and Quick Tasks), 2026-11-22
 
 ## What it means for the Worker
 
-- **No code change for the limit or plans.** Every message stays at or under 500 characters, which fits both readings of the limit. Every account the wizard accepts (Expert or above) has Quick Tasks, so the Reminder Task step needs no plan warning.
+- **No code change for the limit or plans.** Every chat message stays at or under 500 characters, which fits both readings of the limit. (A task description isn't a chat message, and escaping can lengthen it.) Every account the wizard accepts (Expert or above) has Quick Tasks, so the Reminder Task step needs no plan warning.
 - **The Reminder Task's description is HTML (#142).** `reminderTaskDescription` separated its lines with `\n`, which Connecteam's task view doesn't show. It now uses `<br>`, and escapes the "where to find it" text. The title is still sent as plain text. Tasks created before the fix is deployed keep their old description.
 - **DMs need no change.** Their line breaks and emoji show as written.
 - **Don't count on a push for a new Reminder Task** until it's tested with an assignee who isn't the creator. The Reminder DM is what alerts the employee.
