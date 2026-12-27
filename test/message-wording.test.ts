@@ -64,8 +64,8 @@ describe("Reminder Task", () => {
   it("reads as the variant D wording", () => {
     expect(reminderTaskTitle(task)).toBe("Daily Safety Checklist – Tue 20 Oct");
     expect(reminderTaskDescription(task)).toBe(
-      "Shift: Tue 20 Oct, 9:00 am – 5:02 pm\n" +
-        "Where: the Forms tab in the Connecteam app\n\n" +
+      "Shift: Tue 20 Oct, 9:00 am – 5:02 pm<br>" +
+        "Where: the Forms tab in the Connecteam app<br><br>" +
         "Closes automatically when the form is received. Ticking it does not count as submitting.",
     );
   });
@@ -73,7 +73,13 @@ describe("Reminder Task", () => {
   it("names the Shift's day in the zone it was recorded in, with the short name only when it differs", () => {
     const perth = { ...task, shift: { ...task.shift, timeZone: "Australia/Perth" } };
     expect(reminderTaskTitle(perth)).toBe("Daily Safety Checklist – Tue 20 Oct");
-    expect(reminderTaskDescription(perth)).toMatch(/^Shift: Tue 20 Oct, 6:00 am – 2:02 pm \(AWST\)\n/);
+    expect(reminderTaskDescription(perth)).toMatch(/^Shift: Tue 20 Oct, 6:00 am – 2:02 pm \(AWST\)<br>/);
+  });
+
+  it("escapes where to find the form in the description, which is HTML, but not the title", () => {
+    const marked = { ...task, formName: "Health & Safety <v2>", whereToFind: "Forms > Site & Yard <new>" };
+    expect(reminderTaskDescription(marked)).toContain("<br>Where: Forms &gt; Site &amp; Yard &lt;new&gt;<br><br>");
+    expect(reminderTaskTitle(marked)).toBe("Health & Safety <v2> – Tue 20 Oct");
   });
 
   it("cuts long names, keeping the Shift's day and the closing sentence", () => {
@@ -81,6 +87,11 @@ describe("Reminder Task", () => {
     expect(reminderTaskTitle(longer)).toMatch(/^W{99}… – Tue 20 Oct$/);
     expect(reminderTaskDescription(longer).length).toBeLessThanOrEqual(MAX_MESSAGE);
     expect(reminderTaskDescription(longer)).toMatch(/Ticking it does not count as submitting\.$/);
+  });
+
+  it("cuts where to find the form before escaping it, so an entity is never split", () => {
+    const longer = { ...task, whereToFind: long(97) + "&<>&<>" };
+    expect(reminderTaskDescription(longer)).toContain(`Where: ${long(97)}&amp;&lt;…<br><br>`);
   });
 });
 

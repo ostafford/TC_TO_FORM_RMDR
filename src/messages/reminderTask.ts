@@ -12,15 +12,24 @@ export interface ReminderTaskInput {
   whereToFind: string;
 }
 
+/** Text made safe to put in HTML. Cut it first ({@link cap}), so an entity is never split. */
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 /** "Daily Safety Checklist – Tue 20 Oct": the form and the Shift's day, in the zone it was recorded in. */
 export function reminderTaskTitle(input: ReminderTaskInput): string {
   return `${cap(input.formName, 100)} – ${formatShiftDay(input.shift.startSeconds, input.shift.timeZone)}`;
 }
 
+/**
+ * HTML, unlike the title and the DMs: the task view shows a plain "\n" as a
+ * space, and `<br>` as a line break (tested live 2026-12-27, #142).
+ */
 export function reminderTaskDescription(input: ReminderTaskInput): string {
   return (
-    `Shift: ${formatShift(input.shift, input.deploymentZone)}\n` +
-    `Where: ${cap(input.whereToFind, 100)}\n\n` +
+    `Shift: ${formatShift(input.shift, input.deploymentZone)}<br>` +
+    `Where: ${escapeHtml(cap(input.whereToFind, 100))}<br><br>` +
     `Closes automatically when the form is received. Ticking it does not count as submitting.`
   );
 }
