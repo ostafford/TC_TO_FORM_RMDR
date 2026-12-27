@@ -23,9 +23,10 @@ database). `npm run deploy` runs `scripts/deploy-config.ts`, which builds
 `wrangler.deploy.json` (also git-ignored) from the two, then deploys that.
 
 **Keep a copy of `.dev.vars` somewhere safe**, such as a password manager, and
-update it after every setup step you rerun. Nothing else has it: it isn't on
-GitHub, Cloudflare never shows a secret's value again, and without
-`D1_DATABASE_ID` a redeploy can't find the Deployment's database.
+update it after every setup step you rerun. Nothing else has all of it: it isn't
+on GitHub, and Cloudflare never shows a secret's value again. If it's lost,
+`npm run dev-vars:restore` rebuilds the database id and the settings from the
+live Worker, but not `CT_API_KEY` or `CT_WEBHOOK_SECRET`.
 
 Why: values kept in the tracked config were silently reset to the blank
 template by ordinary git use (a branch switch, a discard, a pull), and a plain
@@ -131,6 +132,39 @@ Always in that order: a release's code expects its own migrations applied.
 Deployed first, it can answer every webhook with a 500 until they are (0014,
 #81, adds a column each delivery is recorded with), and Connecteam retries a
 delivery at most 3 times before it's lost.
+
+### Deploying from a cloud session
+
+A Claude Code cloud session can deploy an update without a local machine. Set up
+once, on this project's own cloud environment:
+
+- **Cloudflare token.** In Cloudflare, Manage Account → Account API tokens:
+  Workers Editor on this one Worker (scope "Specified Workers"), and D1 Edit on
+  the account, for migrations. Save it as a network secret for
+  `api.cloudflare.com`, never in the repo or the chat.
+- **Connecteam key**, as a network secret for `api.connecteam.com`, header
+  `X-API-KEY`: only for the integration tests.
+
+The session's proxy adds both to its requests, so commands get a placeholder.
+Then, with merged `main` checked out:
+
+```bash
+export CLOUDFLARE_API_TOKEN=proxy-injected
+export CLOUDFLARE_ACCOUNT_ID=<the account id, from the Cloudflare dashboard>
+npm run dev-vars:restore
+npm run deploy:config -- --check-live
+npm run typecheck && npm test
+CT_API_KEY=proxy-injected NODE_USE_ENV_PROXY=1 npm run test:integration
+npm run db:migrate
+npm run deploy
+```
+
+The integration tests skip the bad-key check there, because the proxy would
+replace the bad key with the real one.
+
+**Don't run the setup wizard from a cloud session**, and never put the
+placeholder in `.dev.vars`: the wizard stores that file's `CT_API_KEY` on the
+Worker. A first deploy, or a changed secret, still needs the real values.
 
 ### After the Integrator Relay was removed (#67)
 

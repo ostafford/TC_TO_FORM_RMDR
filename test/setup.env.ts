@@ -5,16 +5,12 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { parseDevVars } from "../scripts/lib/deploy-config.js";
 
 try {
   const path = fileURLToPath(new URL("../.dev.vars", import.meta.url));
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq === -1) continue;
-    const key = trimmed.slice(0, eq).trim();
-    const value = trimmed.slice(eq + 1).trim();
+  // Quotes and all: the setup wizard writes every value in single quotes.
+  for (const [key, value] of Object.entries(parseDevVars(readFileSync(path, "utf8")))) {
     if (!(key in process.env)) process.env[key] = value;
   }
 } catch {
