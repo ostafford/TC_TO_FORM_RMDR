@@ -3,7 +3,7 @@
  * the employee's task list and ticks itself off when the form arrives.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { FORM_ID, deletion, formSubmission, harness, resetDb, timeActivity } from "./harness.js";
+import { FORM_ID, deletion, formSubmission, harness, resetDb, taskCompleted, timeActivity } from "./harness.js";
 import type { FakeSubmission, FakeUser } from "./fake-connecteam.js";
 
 // Tue 6 Oct 2026, 9:00 am to 5:02 pm in Sydney (AEDT, UTC+11).
@@ -24,9 +24,10 @@ const JORDAN: FakeUser = { userId: 501, firstName: "Jordan", lastName: "Lee" };
 const ADMIN: FakeUser = { userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" };
 
 const TITLE = "Daily Safety Checklist – Tue 6 Oct";
+// HTML: the task view loses a plain "\n" (tested live 2026-12-27, #142).
 const DESCRIPTION =
-  "Shift: Tue 6 Oct, 9:00 am – 5:02 pm\n" +
-  "Where: the Forms tab in the Connecteam app\n\n" +
+  "Shift: Tue 6 Oct, 9:00 am – 5:02 pm<br>" +
+  "Where: the Forms tab in the Connecteam app<br><br>" +
   "Closes automatically when the form is received. Ticking it does not count as submitting.";
 
 let h: ReturnType<typeof harness>;
@@ -203,6 +204,32 @@ describe("after the Escalation", () => {
     await h.webhook(formSubmission(submission(ESCALATE + 10 * MINUTE)));
     await h.tick(ESCALATE + 11 * MINUTE);
     expect(theTask()[0]?.status).toBe("completed");
+  });
+});
+
+describe("where-to-find text with HTML characters", () => {
+  it("is escaped in the task's description, the same on create, reopen and complete, and left as typed in the DMs", async () => {
+    setUp({ ...ON, WHERE_TO_FIND: "Forms > Site & Yard <new>" });
+    await reminded();
+    await h.webhook(taskCompleted({ ...theTask()[0]!, status: "completed" }, REMINDED + HOUR));
+    await h.tick(REMINDED + HOUR + MINUTE);
+    await h.webhook(formSubmission(submission(REMINDED + 2 * HOUR)));
+    await h.tick(REMINDED + 2 * HOUR + MINUTE);
+
+    const description = {
+      content:
+        "Shift: Tue 6 Oct, 9:00 am – 5:02 pm<br>" +
+        "Where: Forms &gt; Site &amp; Yard &lt;new&gt;<br><br>" +
+        "Closes automatically when the form is received. Ticking it does not count as submitting.",
+    };
+    expect(taskCalls().map((c) => [c.method, c.body])).toEqual([
+      ["POST", expect.objectContaining({ status: "published", description })],
+      ["PUT", expect.objectContaining({ status: "published", description })],
+      ["PUT", expect.objectContaining({ status: "completed", description })],
+    ]);
+    const dms = h.ct.dms.map((d) => d.text);
+    expect(dms).toHaveLength(2); // the Reminder and the tick DM
+    for (const text of dms) expect(text).toContain("\nWhere: Forms > Site & Yard <new>\n\n");
   });
 });
 
