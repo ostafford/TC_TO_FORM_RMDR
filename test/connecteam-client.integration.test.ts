@@ -11,6 +11,8 @@ import { ConnecteamClient } from "../src/connecteam/client.js";
 
 const apiKey = process.env.CT_API_KEY ?? "";
 const formId = Number(process.env.COMPLIANCE_FORM_ID ?? "");
+/** A cloud session's proxy puts the real key on every request, so a bad key can't be sent from there. */
+const keyInjected = apiKey === "proxy-injected";
 const live = apiKey !== "" && Number.isInteger(formId) && formId > 0;
 
 /** A raw GET, for what the client doesn't expose: other query strings, other keys. */
@@ -90,7 +92,7 @@ describe.skipIf(!live)("ConnecteamClient (live)", () => {
       throw new Error("no time clock has a record in the last 60 days");
     });
 
-    it("answers a bad key with 403, and no key with 401: both reject the key", async () => {
+    it.skipIf(keyInjected)("answers a bad key with 403, and no key with 401: both reject the key", async () => {
       expect((await get(`/forms/v1/forms/${formId}`, "not-a-real-key")).status).toBe(403);
       expect((await get(`/forms/v1/forms/${formId}`, null)).status).toBe(401);
       const bad = new ConnecteamClient({ apiKey: "not-a-real-key", customPublisherId: 0 });

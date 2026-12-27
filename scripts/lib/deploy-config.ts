@@ -206,6 +206,22 @@ export interface LiveComparison {
   varRemovals: Array<{ name: string; live: string }>;
 }
 
+/** The `.dev.vars` values the live Worker's bindings hold: its database id and current settings, never a secret. */
+export function devVarsFromLive(live: readonly LiveBinding[]): Record<string, string> {
+  const texts = new Map(live.filter((b) => b.type === "plain_text").map((b) => [b.name, b.text ?? ""]));
+  return {
+    [DATABASE_ID_KEY]: live.find((b) => b.type === "d1" && b.name === "DB")?.database_id ?? "",
+    ...Object.fromEntries(VAR_KEYS.map((key) => [key, texts.get(key) ?? ""])),
+  };
+}
+
+/** `.dev.vars` lines as the setup wizard writes them; {@link parseDevVars} reads them back. */
+export function formatDevVars(values: Record<string, string>): string {
+  return Object.entries(values)
+    .map(([key, value]) => `${key}='${value.replaceAll("'", "'\\''")}'\n`)
+    .join("");
+}
+
 /** What a deploy of `rendered` would change on the live Worker (secrets are never compared). */
 export function compareWithLive(
   rendered: { databaseId: string; vars: Record<string, string> },
