@@ -20,6 +20,22 @@ export async function resetDb(): Promise<void> {
 export function harness(settings: Partial<Record<string, string>> = {}) {
   const DB = new Proxy(env.DB, {
     get(db, key) {
+      if (key === "prepare") {
+        return (sql: string) => {
+          if (h.failSql?.test(sql)) throw new Error("D1_ERROR: test failure");
+          const statement = db.prepare(sql);
+          if (!h.countReads?.test(sql)) return statement;
+          return {
+            bind: (...values: unknown[]) => ({
+              async all() {
+                const r = await statement.bind(...values).all();
+                h.rowsRead += r.meta.rows_read;
+                return r;
+              },
+            }),
+          };
+        };
+      }
       if (key !== "batch") {
         const v = Reflect.get(db, key, db);
         return typeof v === "function" ? v.bind(db) : v;
@@ -61,6 +77,13 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
      * Back to `null` once it has run.
      */
     beforeCredit: null as (() => Promise<void>) | null,
+
+    /** While set, any D1 statement it matches fails (#145). */
+    failSql: null as RegExp | null,
+
+    /** Adds up in `rowsRead` the rows read by each `bind().all()` query it matches (#145). */
+    countReads: null as RegExp | null,
+    rowsRead: 0,
 
     /** Change settings from now on, as rerunning a setup step and redeploying does. */
     configure(more: Partial<Record<string, string>>) {

@@ -15,7 +15,8 @@
  * (./blocks.ts, #34), then Failure Alerts go (./failureAlerts.ts): they
  * report what earlier runs found, and get the minute's first calls. Last, the
  * blocks this run found and the daily allowance left are recorded for the
- * next run.
+ * next run, and once a day old finished records are deleted (./cleanup.ts,
+ * #145).
  *
  * A block (a rejected API key, or a setting pointing at something gone)
  * holds the steps that need it, without counting against them.
@@ -36,9 +37,10 @@ import type { ConnecteamClient } from "../connecteam/client.js";
 import type { Settings } from "../env.js";
 import type { SchedulerReads } from "../escalation/scheduledShift.js";
 import { reminderShiftEnded, reminderStillOpen } from "../messages/reminder.js";
-import type { Block, ShiftRow, Undelivered, WorkList } from "../store.js";
+import type { Block, CleanupCounts, ShiftRow, Undelivered, WorkList } from "../store.js";
 import { fullName, undelivered } from "./backoff.js";
 import { held, liftBlocks, pausedByKey, recordBlocks } from "./blocks.js";
+import { runCleanup } from "./cleanup.js";
 import { escalationPoint } from "./escalate.js";
 import { runFailureAlerts, type AlertResult } from "./failureAlerts.js";
 import { runTaskSteps, type TaskStepResult } from "./reminderTask.js";
@@ -71,6 +73,7 @@ export async function runDueSteps(input: DueStepDeps): Promise<
     tasks: Record<TaskStepResult, number>;
     sweep: SweepResult;
     paused: boolean;
+    cleanup: CleanupCounts | null;
   }
 > {
   // A Compliance Form switch reaches Shifts in progress before anything checks them (#30).
@@ -127,7 +130,9 @@ export async function runDueSteps(input: DueStepDeps): Promise<
   const blocks = await recordBlocks(deps);
   const dayRemaining = deps.ct.lastRateLimit?.dayRemaining;
   if (dayRemaining != null) await deps.store.setState("day_remaining", dayRemaining);
-  return { ...counts, summary, blocks, alerts, tasks, sweep, paused };
+  // After everything else: old records can always wait.
+  const cleanup = await runCleanup(deps);
+  return { ...counts, summary, blocks, alerts, tasks, sweep, paused, cleanup };
 }
 
 async function endOfGracePeriod(shift: ShiftRow, deps: DueStepDeps): Promise<StepResult> {
