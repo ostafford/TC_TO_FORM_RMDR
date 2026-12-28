@@ -121,13 +121,6 @@ stores a changed key on the Worker, and moves the form or
 task board webhook when that changed. On a no, `.dev.vars` goes back as it
 was.
 
-**Before archiving the current Compliance Form**, run
-`npm run setup -- --step form`, choose the new form and apply the change. Only
-then archive the old one. Archiving it raises no alert: Connecteam's API returns
-an archived form like any other, so Reminders and Escalations carry on for a
-form staff can't submit. For the same reason the wizard's list includes archived
-and draft forms, unmarked: pick one that's published and that staff can see.
-
 By hand: change the value in `.dev.vars`, then:
 
 ```bash
@@ -139,6 +132,14 @@ Always in that order: a release's code expects its own migrations applied.
 Deployed first, it can answer every webhook with a 500 until they are (0014,
 #81, adds a column each delivery is recorded with), and Connecteam retries a
 delivery at most 3 times before it's lost.
+
+**Before archiving the current Compliance Form**, run
+`npm run setup -- --step form`, choose the new form and apply the change. Only
+then archive the old one. Archiving a form that's still the Compliance Form
+raises no Failure Alert: Connecteam's API returns an archived form like any
+other, so Reminders and Escalations carry on for a form staff can't submit. For
+the same reason the wizard's list includes archived and draft forms, unmarked:
+pick one that's published and that staff can see.
 
 ### Deploying from a cloud session
 
