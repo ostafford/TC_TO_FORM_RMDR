@@ -133,6 +133,14 @@ Deployed first, it can answer every webhook with a 500 until they are (0014,
 #81, adds a column each delivery is recorded with), and Connecteam retries a
 delivery at most 3 times before it's lost.
 
+**Before archiving the current Compliance Form**, run
+`npm run setup -- --step form`, choose the new form and apply the change. Only
+then archive the old one. Archiving a form that's still the Compliance Form
+raises no Failure Alert: Connecteam's API returns an archived form like any
+other, so Reminders and Escalations carry on for a form staff can't submit. For
+the same reason the wizard's list includes archived and draft forms, unmarked:
+pick one that's published and that staff can see.
+
 ### Deploying from a cloud session
 
 A Claude Code cloud session can deploy an update without a local machine. Set up

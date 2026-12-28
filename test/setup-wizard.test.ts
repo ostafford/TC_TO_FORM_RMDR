@@ -378,6 +378,13 @@ describe("steps 4 to 6, the Compliance Form, Shift Date Question and where to fi
     });
   });
 
+  it("says the list includes archived and draft forms, before asking which one", async () => {
+    const r = await run(["--step", "form"], "1\n\n\n", envWithKey());
+    expect(r.code).toBe(0);
+    const [beforeChoice] = flat(r.out).split("Forms in your account:");
+    expect(beforeChoice).toContain("The list includes archived and draft forms, and can't tell you which they are. Pick one that's published and that staff can see.");
+  });
+
   it("warns on an anonymous form, and picking again saves the other one", async () => {
     const env = envWithKey();
     const r = await run(["--step", "form"], "2\nn\n1\n\n\n", env);
