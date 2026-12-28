@@ -198,6 +198,41 @@ npm run deploy:config && npx wrangler d1 export clock-out-form-reminder --remote
 `backup.sql` holds employee names (in Reminder Tasks and the sends not
 delivered), so keep it private and don't share it. Git ignores it.
 
+## What is deleted, and when
+
+Once a day the Worker deletes finished records older than **90 days** (#145).
+It's fixed, not a setting, and **it can't be undone**.
+
+| Record | Deleted 90 days after |
+|---|---|
+| A Shift that's submitted, escalated or was known too late to check, with its Shift Segments, send claims and Reminder Task record | it ended, or its submission was credited if that's later |
+| A Shift deleted in Connecteam | it ended, or it was deleted if it has no recorded end |
+| A webhook delivery | it arrived (the last clock-out one is always kept) |
+| A manual break | it ended |
+| A record the sweep found | it was last found |
+| A send not delivered | the all clear that listed it |
+
+Never deleted, however old: a Shift that's still open, in its Grace Period or
+awaiting an Escalation (unless it was deleted in Connecteam), one whose Reminder
+Task is still open, and a send no all clear has listed yet. Nothing in
+Connecteam is touched.
+
+It works in batches of 100, one a minute until it has caught up. The cron's log
+line shows what went, as `cleanup`; a failure is logged as `cleanup_failed`,
+doesn't stop Reminders, and is tried again the next day.
+
+After a Shift is removed:
+
+- A late submission for it counts for another Shift that needs one, by the usual
+  rules, or for nothing.
+- A late edit to it sends nothing, because it ended more than 24 hours ago. One
+  exception: a record over 90 days old moved to a time within the last day is
+  checked as a new Shift.
+
+**Before the first deploy that has this, back up the database** (the command
+under "After the Integrator Relay was removed", above). The first cleanup runs
+within a minute of that deploy.
+
 ## Tests
 
 GitHub Actions runs `npm run typecheck` and `npm test` on every push and pull

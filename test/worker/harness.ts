@@ -20,6 +20,12 @@ export async function resetDb(): Promise<void> {
 export function harness(settings: Partial<Record<string, string>> = {}) {
   const DB = new Proxy(env.DB, {
     get(db, key) {
+      if (key === "prepare") {
+        return (sql: string) => {
+          if (h.failSql?.test(sql)) throw new Error("D1_ERROR: test failure");
+          return db.prepare(sql);
+        };
+      }
       if (key !== "batch") {
         const v = Reflect.get(db, key, db);
         return typeof v === "function" ? v.bind(db) : v;
@@ -61,6 +67,9 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
      * Back to `null` once it has run.
      */
     beforeCredit: null as (() => Promise<void>) | null,
+
+    /** While set, any D1 statement it matches fails (#145). */
+    failSql: null as RegExp | null,
 
     /** Change settings from now on, as rerunning a setup step and redeploying does. */
     configure(more: Partial<Record<string, string>>) {

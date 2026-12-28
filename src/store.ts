@@ -168,7 +168,8 @@ export type { AlertCondition };
 /**
  * Small values the Worker keeps (worker_state): the sweep's (#32), when its
  * reads started failing and the last failure's status (#33), the daily
- * allowance left (#34), and the Compliance Form last seen (#30).
+ * allowance left (#34), the Compliance Form last seen (#30), and when the
+ * cleanup is next due (#145).
  */
 export type StateKey =
   | "clocks_listed_at"
@@ -176,7 +177,8 @@ export type StateKey =
   | "read_failing_since"
   | "read_failing_status"
   | "day_remaining"
-  | "compliance_form_id";
+  | "compliance_form_id"
+  | "cleanup_due_at";
 
 /** What the lost-webhook alert reads (#34). */
 export interface WebhookHealth {
@@ -207,6 +209,15 @@ export interface DeliveryRecord {
   dedupeKey: string;
   eventType: string;
   userId: number | null;
+}
+
+/** How many of each record a cleanup deleted (#145). */
+export interface CleanupCounts {
+  shifts: number;
+  deliveries: number;
+  breaks: number;
+  finds: number;
+  undelivered: number;
 }
 
 /** A Shift first known more than this long after its recorded end is never checked. */
@@ -664,12 +675,12 @@ export class WorkList {
     const [r] = await this.db.batch([
       this.db
         .prepare(
-          `UPDATE shifts SET status = 'submitted', due_at = NULL, lease_until = NULL, credited_submission_id = ?1,
+          `UPDATE shifts SET status = 'submitted', due_at = NULL, lease_until = NULL, credited_submission_id = ?1, credited_at = ?3,
              attempts = 0, failing_since = NULL, held = 0
            WHERE id = ?2 AND status IN (${NEEDS_FORM}) AND deleted_at IS NULL AND credited_submission_id IS NULL
              AND NOT EXISTS (SELECT 1 FROM shifts WHERE credited_submission_id = ?1)`,
         )
-        .bind(formSubmissionId, shiftId),
+        .bind(formSubmissionId, shiftId, now),
       this.db
         .prepare(
           `UPDATE reminder_tasks SET due_at = ?1
@@ -987,11 +998,13 @@ export class WorkList {
   /**
    * Whether sends are failing now (#33): a send was given up on, and none has
    * gone out since. A give-up and a send in the same run count as failing.
+   * One an all clear has listed is over, even once the send that ended it has
+   * been removed (#145).
    */
   async sendsFailing(): Promise<boolean> {
     const r = await this.db
       .prepare(
-        `SELECT (SELECT MAX(given_up_at) FROM undelivered WHERE alert = 'messages') AS gave_up,
+        `SELECT (SELECT MAX(given_up_at) FROM undelivered WHERE alert = 'messages' AND cleared_at IS NULL) AS gave_up,
                 (SELECT MAX(done_at) FROM send_claims WHERE done_at IS NOT NULL) AS sent`,
       )
       .first<{ gave_up: number | null; sent: number | null }>();
@@ -1246,6 +1259,71 @@ export class WorkList {
       lastDelivery: r?.last_delivery ?? null,
       missed: r?.missed ?? 0,
       watchingSince: r?.watching_since ?? null,
+    };
+  }
+
+  /**
+   * Delete finished records from `cutoff` or before (#145), up to `limit`
+   * Shifts and `limit` of each other record. Safe to repeat and to overlap.
+   *
+   * - A Shift goes with its segments, send claims and Reminder Task. It's
+   *   finished once submitted, escalated, too late or deleted, with no
+   *   segment still open and no Reminder Task still to close.
+   * - It's aged by when it ended: the later of its end and its last
+   *   clock-out, as one credited while open never gets an end of its own. A
+   *   deleted one with no end is aged by its deletion. One that was credited
+   *   also waits as long after that, so its submission can't count again.
+   * - A manual break stays while its user has a Shift not yet done that began
+   *   by `cutoff`: the break may be what that Shift ends in.
+   * - The last clock-out delivery stays, for {@link webhookHealth}.
+   */
+  async cleanUp(cutoff: number, limit: number): Promise<CleanupCounts> {
+    const old = await this.db
+      .prepare(
+        `SELECT s.id FROM shifts s
+         LEFT JOIN (SELECT shift_id, MAX(end_at) AS last_end FROM shift_segments GROUP BY shift_id) seg ON seg.shift_id = s.id
+         WHERE CASE WHEN s.deleted_at IS NOT NULL THEN COALESCE(s.end_at, s.deleted_at) <= ?1
+                    ELSE s.status IN ('submitted', 'escalated', 'too_late')
+                         AND NOT EXISTS (SELECT 1 FROM shift_segments o WHERE o.shift_id = s.id AND o.end_at IS NULL)
+                         AND MAX(COALESCE(s.end_at, seg.last_end), COALESCE(seg.last_end, s.end_at)) <= ?1 END
+           AND COALESCE(s.credited_at, 0) <= ?1
+           AND NOT EXISTS (SELECT 1 FROM reminder_tasks t WHERE t.shift_id = s.id AND t.state IN (${TASK_ACTIVE}))
+         LIMIT ?2`,
+      )
+      .bind(cutoff, limit)
+      .all<{ id: string }>();
+    const ids = JSON.stringify(old.results.map((r) => r.id));
+    const ofShifts = (table: string, column: string) =>
+      this.db.prepare(`DELETE FROM ${table} WHERE ${column} IN (SELECT value FROM json_each(?))`).bind(ids);
+    // The Shift last: its segments and Reminder Task refer to it.
+    const upTo = (table: string, key: string, where: string) =>
+      this.db.prepare(`DELETE FROM ${table} WHERE ${key} IN (SELECT ${key} FROM ${table} WHERE ${where} LIMIT ?2)`).bind(cutoff, limit);
+    const [, , , shifts, deliveries, breaks, finds, undelivered] = await this.db.batch([
+      ofShifts("send_claims", "shift_id"),
+      ofShifts("reminder_tasks", "shift_id"),
+      ofShifts("shift_segments", "shift_id"),
+      ofShifts("shifts", "id"),
+      upTo(
+        "webhook_deliveries",
+        "dedupe_key",
+        `received_at <= ?1 AND NOT (webhook = '${CLOCK_OUTS}'
+           AND received_at = (SELECT MAX(received_at) FROM webhook_deliveries WHERE webhook = '${CLOCK_OUTS}'))`,
+      ),
+      upTo(
+        "manual_breaks",
+        "time_activity_id",
+        `COALESCE(end_at, start_at) <= ?1 AND user_id NOT IN (
+           SELECT user_id FROM shifts WHERE status IN ('open', 'grace', 'reminded') AND deleted_at IS NULL AND start_at <= ?1)`,
+      ),
+      upTo("sweep_finds", "time_activity_id", "found_at <= ?1"),
+      upTo("undelivered", "send_key", "cleared_at <= ?1"),
+    ]);
+    return {
+      shifts: shifts!.meta.changes,
+      deliveries: deliveries!.meta.changes,
+      breaks: breaks!.meta.changes,
+      finds: finds!.meta.changes,
+      undelivered: undelivered!.meta.changes,
     };
   }
 
