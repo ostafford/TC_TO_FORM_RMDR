@@ -121,6 +121,13 @@ stores a changed key on the Worker, and moves the form or
 task board webhook when that changed. On a no, `.dev.vars` goes back as it
 was.
 
+**Before archiving the current Compliance Form**, run
+`npm run setup -- --step form`, choose the new form and apply the change. Only
+then archive the old one. Archiving it raises no alert: Connecteam's API returns
+an archived form like any other, so Reminders and Escalations carry on for a
+form staff can't submit. For the same reason the wizard's list includes archived
+and draft forms, unmarked: pick one that's published and that staff can see.
+
 By hand: change the value in `.dev.vars`, then:
 
 ```bash

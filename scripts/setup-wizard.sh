@@ -570,6 +570,7 @@ s_form() {
   why "This is the form every staff member must submit for every shift. The" \
       "reminder checks for a real submission of it, not a tick box."
   todo "Pick the form from your account's list below." \
+       "The list includes archived and draft forms, and can't tell you which they are. Pick one that's published and that staff can see." \
        "A ⚠ means the form is set up in a way that can't work once per shift. You'll see why when you pick it."
   example "\"Daily Compliance Form\": staff fill it in at the end of every shift."
   need_key
