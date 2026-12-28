@@ -1,18 +1,15 @@
 /**
- * The daily cleanup (#145): deletes finished records older than 90 days, so
- * nothing, employee names included, is kept for ever. What counts as finished
- * and old is in ../store.ts (`cleanUp`).
+ * The daily cleanup (#145): deletes finished records older than 90 days,
+ * employee names included. What counts as finished and old, and what always
+ * stays, is in ../store.ts (`cleanUp`).
  *
  * It makes no Connecteam calls and runs last in a cron run, in one small
  * batch. A full batch leaves it due again the next minute, until it has caught
  * up; otherwise it's due a day later. Its next turn is set before it starts,
  * so one that fails is logged and waits for the next day.
  */
-import type { CleanupCounts } from "../store.js";
+import { RETENTION_SECONDS, type CleanupCounts } from "../store.js";
 import type { DueStepDeps } from "./dueSteps.js";
-
-/** How long finished records are kept. Fixed for every Deployment, not a setting. */
-export const RETENTION_SECONDS = 90 * 24 * 60 * 60;
 
 const CLEANUP_EVERY_SECONDS = 24 * 60 * 60;
 

@@ -88,7 +88,7 @@ describe("a finished Shift", () => {
     await escalated();
     expect((await cleanupAt(OLD - 1))?.shifts).toBe(0);
     expect((await cleanupAt(OLD + DAY))?.shifts).toBe(1);
-    // Nothing is left for a late form to count towards.
+    // Nothing is left for a late submission to count towards.
     expect(await submit(OLD + 2 * DAY)).toBeNull();
   });
 
@@ -128,6 +128,18 @@ describe("a Shift with something left to do is never removed", () => {
     await h.webhook(clockIn());
     await submit(START + HOUR);
     expect((await cleanupAt(OLD + DAY))?.shifts).toBe(0);
+  });
+
+  it("submitted, but on a break never ended", async () => {
+    await h.webhook(clockIn());
+    await submit(START + HOUR);
+    await h.webhook(event("clock_out", { end: START + 2 * HOUR }));
+    await h.webhook(manualBreak({ eventType: "clock_in", userId: JORDAN.userId, id: "br-1", start: START + 2 * HOUR }));
+    expect(await cleanupAt(OLD + DAY)).toMatchObject({ shifts: 0, breaks: 0 });
+
+    // Deleted in Connecteam, both go.
+    await h.webhook(deletion({ userId: JORDAN.userId, id: "ta-1", at: OLD + DAY }));
+    expect(await cleanupAt(OLD + 92 * DAY)).toMatchObject({ shifts: 1, breaks: 1 });
   });
 
   it("escalated at its Scheduled Shift's end, but still clocked in", async () => {
@@ -177,6 +189,16 @@ describe("a deleted Shift", () => {
     expect((await cleanupAt(OLD + DAY))?.shifts).toBe(1);
   });
 
+  it("isn't read again each minute by the cron's search for due Shifts", async () => {
+    for (let i = 0; i < 10; i++) {
+      await h.webhook(event("clock_out", { id: `ta-${i}`, userId: 1000 + i }));
+      await h.webhook(deletion({ userId: 1000 + i, id: `ta-${i}`, at: END + MINUTE }));
+    }
+    h.countReads = /^SELECT \* FROM shifts WHERE due_at <=/;
+    await h.tick(REMINDED);
+    expect(h.rowsRead).toBeLessThan(3);
+  });
+
   it("with no recorded end is removed 90 days after it was deleted", async () => {
     await h.webhook(clockIn());
     const deleted = START + 10 * DAY;
@@ -190,7 +212,7 @@ describe("a submission credited to an old Shift", () => {
   it("still counts for that Shift only, after the Shift turns 90 days old", async () => {
     setUp({ SHIFT_DATE_QUESTION_ID: "q-date" });
     await escalated();
-    // Another Shift, 89 days on. During it, the form for the first one arrives at last.
+    // Another Shift, 89 days on. During it, the submission for the first one arrives at last.
     const start = OLD - DAY;
     const end = start + 8 * HOUR;
     await h.webhook(clockIn({ id: "ta-2", start }));
@@ -237,6 +259,11 @@ describe("after a Shift was removed", () => {
     expect((await h.webhook(taskCompleted(task!, at), { at })).status).toBe(200);
     for (const t of [MINUTE, GRACE, GRACE + DELAY, 8 * DAY]) await h.tick(at + t);
     expect(h.ct.calls).toHaveLength(calls);
+
+    // Nor does it take the submission for a Shift worked since.
+    const start = at + 9 * DAY;
+    await h.webhook(clockIn({ id: "ta-2", start }));
+    expect(await submit(start + HOUR)).toBe("ta-2");
   });
 });
 

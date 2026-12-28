@@ -3,9 +3,9 @@
 -- This migration deletes nothing. The daily cleanup does, once the code that
 -- has it is deployed.
 --
--- `credited_at`: when a submission was credited to the Shift. A form can be
+-- `credited_at`: when a submission was credited to the Shift. One can be
 -- credited to an old Shift while a newer one is being checked, so the credit
--- is kept 90 days too: forgotten sooner, the same form could count again.
+-- is kept 90 days too: forgotten sooner, the submission could count again.
 -- Credits already stored count as made now, the safe side.
 ALTER TABLE shifts ADD COLUMN credited_at INTEGER;
 UPDATE shifts SET credited_at = unixepoch() WHERE credited_submission_id IS NOT NULL;

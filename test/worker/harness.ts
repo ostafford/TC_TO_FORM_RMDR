@@ -23,7 +23,17 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
       if (key === "prepare") {
         return (sql: string) => {
           if (h.failSql?.test(sql)) throw new Error("D1_ERROR: test failure");
-          return db.prepare(sql);
+          const statement = db.prepare(sql);
+          if (!h.countReads?.test(sql)) return statement;
+          return {
+            bind: (...values: unknown[]) => ({
+              async all() {
+                const r = await statement.bind(...values).all();
+                h.rowsRead += r.meta.rows_read;
+                return r;
+              },
+            }),
+          };
         };
       }
       if (key !== "batch") {
@@ -70,6 +80,10 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
 
     /** While set, any D1 statement it matches fails (#145). */
     failSql: null as RegExp | null,
+
+    /** Adds up in `rowsRead` the rows read by each `bind().all()` query it matches (#145). */
+    countReads: null as RegExp | null,
+    rowsRead: 0,
 
     /** Change settings from now on, as rerunning a setup step and redeploying does. */
     configure(more: Partial<Record<string, string>>) {

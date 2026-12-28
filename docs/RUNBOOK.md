@@ -208,14 +208,18 @@ It's fixed, not a setting, and **it can't be undone**.
 | A Shift that's submitted, escalated or was known too late to check, with its Shift Segments, send claims and Reminder Task record | it ended, or its submission was credited if that's later |
 | A Shift deleted in Connecteam | it ended, or it was deleted if it has no recorded end |
 | A webhook delivery | it arrived (the last clock-out one is always kept) |
-| A manual break | it ended |
+| A manual break | it ended, or it started if it never did |
 | A record the sweep found | it was last found |
 | A send not delivered | the all clear that listed it |
 
-Never deleted, however old: a Shift that's still open, in its Grace Period or
+Never deleted, however old: a Shift that's still clocked in or on a break, in its Grace Period or
 awaiting an Escalation (unless it was deleted in Connecteam), one whose Reminder
-Task is still open, and a send no all clear has listed yet. Nothing in
+Task is still open, the manual breaks such a Shift may need, and a send no all
+clear has listed yet. Nothing in
 Connecteam is touched.
+
+Submissions credited before migration 0016 count as credited when it ran, so
+those Shifts stay until 90 days after it.
 
 It works in batches of 100, one a minute until it has caught up. The cron's log
 line shows what went, as `cleanup`; a failure is logged as `cleanup_failed`,

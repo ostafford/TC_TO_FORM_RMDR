@@ -70,6 +70,9 @@ const NOT_OLDER = (table: string) => `excluded.event_at IS NULL OR ${table}.even
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
 const MAX_JOINS = 10;
 
+/** The statuses of a Shift with its own steps all done: what the cleanup may remove (#145). */
+const FINISHED = "'submitted', 'escalated', 'too_late'";
+
 /** The statuses of a Shift that still needs a form. */
 const NEEDS_FORM = "'open', 'grace', 'reminded', 'escalated'";
 
@@ -223,6 +226,9 @@ export interface CleanupCounts {
 /** A Shift first known more than this long after its recorded end is never checked. */
 export const BACKFILL_CUTOFF_SECONDS = 24 * 60 * 60;
 
+/** How long finished records are kept (#145). Fixed for every Deployment, not a setting. */
+export const RETENTION_SECONDS = 90 * 24 * 60 * 60;
+
 export class WorkList {
   constructor(private readonly db: D1Database) {}
 
@@ -267,7 +273,10 @@ export class WorkList {
    * - A Shift already checked (`submitted`, `reminded`, `escalated`, `too_late`) keeps its
    *   status and schedule: an edit never starts a second check.
    * - A Shift first known more than 24 hours after its recorded end is
-   *   `too_late` and never checked (a fixed rule, not a setting).
+   *   `too_late` and never checked (a fixed rule, not a setting). So is one
+   *   first known more than 90 days after it started, with or without an end:
+   *   it's most likely a Shift the cleanup has removed (#145), and left open it
+   *   would take the user's next submission.
    */
   async recordSegment(w: SegmentWrite, opts: { formIds: number[]; gracePeriodMinutes: number; now: number }): Promise<void> {
     const a = w.activity;
@@ -291,7 +300,7 @@ export class WorkList {
       this.db
         .prepare(
           `INSERT INTO shifts (id, user_id, time_clock_id, start_at, start_tz, scheduler_shift_id, form_ids, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (id) DO NOTHING`,
         )
         .bind(
@@ -302,6 +311,7 @@ export class WorkList {
           a.start.timezone,
           a.schedulerShiftId ?? null,
           JSON.stringify(opts.formIds),
+          opts.now - a.start.timestamp > RETENTION_SECONDS ? "too_late" : "open",
           opts.now,
         ),
       // A saved record means the Shift exists again, if a delete got there first.
@@ -1267,56 +1277,63 @@ export class WorkList {
    * Shifts and `limit` of each other record. Safe to repeat and to overlap.
    *
    * - A Shift goes with its segments, send claims and Reminder Task. It's
-   *   finished once submitted, escalated, too late or deleted, with no
-   *   segment still open and no Reminder Task still to close.
+   *   finished once submitted, escalated or too late, and not still clocked in
+   *   or on a break, or once deleted; and with no Reminder Task still to close.
    * - It's aged by when it ended: the later of its end and its last
    *   clock-out, as one credited while open never gets an end of its own. A
    *   deleted one with no end is aged by its deletion. One that was credited
    *   also waits as long after that, so its submission can't count again.
    * - A manual break stays while its user has a Shift not yet done that began
-   *   by `cutoff`: the break may be what that Shift ends in.
+   *   by `cutoff`, or while a Shift is still on it: the break may be what that
+   *   Shift ends in. One never ended is aged by its start.
    * - The last clock-out delivery stays, for {@link webhookHealth}.
    */
   async cleanUp(cutoff: number, limit: number): Promise<CleanupCounts> {
-    const old = await this.db
+    // In one batch, so nothing can change a Shift between choosing and deleting it:
+    // `removing` is never seen outside it.
+    const markFinishedShifts = this.db
       .prepare(
-        `SELECT s.id FROM shifts s
-         LEFT JOIN (SELECT shift_id, MAX(end_at) AS last_end FROM shift_segments GROUP BY shift_id) seg ON seg.shift_id = s.id
-         WHERE CASE WHEN s.deleted_at IS NOT NULL THEN COALESCE(s.end_at, s.deleted_at) <= ?1
-                    ELSE s.status IN ('submitted', 'escalated', 'too_late')
-                         AND NOT EXISTS (SELECT 1 FROM shift_segments o WHERE o.shift_id = s.id AND o.end_at IS NULL)
-                         AND MAX(COALESCE(s.end_at, seg.last_end), COALESCE(seg.last_end, s.end_at)) <= ?1 END
-           AND COALESCE(s.credited_at, 0) <= ?1
-           AND NOT EXISTS (SELECT 1 FROM reminder_tasks t WHERE t.shift_id = s.id AND t.state IN (${TASK_ACTIVE}))
-         LIMIT ?2`,
+        `UPDATE shifts SET status = 'removing' WHERE id IN (
+           SELECT s.id FROM shifts s
+           LEFT JOIN (SELECT shift_id, MAX(end_at) AS last_end FROM shift_segments GROUP BY shift_id) seg ON seg.shift_id = s.id
+           WHERE CASE WHEN s.deleted_at IS NOT NULL THEN COALESCE(s.end_at, s.deleted_at) <= ?1
+                      ELSE s.status IN (${FINISHED})
+                           AND NOT EXISTS (SELECT 1 FROM shift_segments o WHERE o.shift_id = s.id AND o.end_at IS NULL)
+                           AND NOT EXISTS (SELECT 1 FROM manual_breaks b
+                                           WHERE b.user_id = s.user_id AND b.start_at = seg.last_end AND b.end_at IS NULL)
+                           AND MAX(COALESCE(s.end_at, seg.last_end), COALESCE(seg.last_end, s.end_at)) <= ?1 END
+             AND COALESCE(s.credited_at, 0) <= ?1
+             AND NOT EXISTS (SELECT 1 FROM reminder_tasks t WHERE t.shift_id = s.id AND t.state IN (${TASK_ACTIVE}))
+           LIMIT ?2)`,
       )
-      .bind(cutoff, limit)
-      .all<{ id: string }>();
-    const ids = JSON.stringify(old.results.map((r) => r.id));
-    const ofShifts = (table: string, column: string) =>
-      this.db.prepare(`DELETE FROM ${table} WHERE ${column} IN (SELECT value FROM json_each(?))`).bind(ids);
-    // The Shift last: its segments and Reminder Task refer to it.
-    const upTo = (table: string, key: string, where: string) =>
+      .bind(cutoff, limit);
+    const deleteWithShift = (table: string) =>
+      this.db.prepare(`DELETE FROM ${table} WHERE shift_id IN (SELECT id FROM shifts WHERE status = 'removing')`);
+    const deleteOld = (table: string, key: string, where: string) =>
       this.db.prepare(`DELETE FROM ${table} WHERE ${key} IN (SELECT ${key} FROM ${table} WHERE ${where} LIMIT ?2)`).bind(cutoff, limit);
-    const [, , , shifts, deliveries, breaks, finds, undelivered] = await this.db.batch([
-      ofShifts("send_claims", "shift_id"),
-      ofShifts("reminder_tasks", "shift_id"),
-      ofShifts("shift_segments", "shift_id"),
-      ofShifts("shifts", "id"),
-      upTo(
+    const [deliveries, breaks, finds, undelivered, , , , , shifts] = await this.db.batch([
+      deleteOld(
         "webhook_deliveries",
         "dedupe_key",
         `received_at <= ?1 AND NOT (webhook = '${CLOCK_OUTS}'
            AND received_at = (SELECT MAX(received_at) FROM webhook_deliveries WHERE webhook = '${CLOCK_OUTS}'))`,
       ),
-      upTo(
+      deleteOld(
         "manual_breaks",
         "time_activity_id",
-        `COALESCE(end_at, start_at) <= ?1 AND user_id NOT IN (
-           SELECT user_id FROM shifts WHERE status IN ('open', 'grace', 'reminded') AND deleted_at IS NULL AND start_at <= ?1)`,
+        `COALESCE(end_at, start_at) <= ?1
+         AND user_id NOT IN (SELECT user_id FROM shifts
+                             WHERE status IN (${UNCHECKED}, 'reminded') AND deleted_at IS NULL AND start_at <= ?1)
+         AND NOT (end_at IS NULL AND EXISTS (SELECT 1 FROM shift_segments ss WHERE ss.end_at = manual_breaks.start_at))`,
       ),
-      upTo("sweep_finds", "time_activity_id", "found_at <= ?1"),
-      upTo("undelivered", "send_key", "cleared_at <= ?1"),
+      deleteOld("sweep_finds", "time_activity_id", "found_at <= ?1"),
+      deleteOld("undelivered", "send_key", "cleared_at <= ?1"),
+      markFinishedShifts,
+      deleteWithShift("send_claims"),
+      // The Shift last: its Reminder Task and segments refer to it.
+      deleteWithShift("reminder_tasks"),
+      deleteWithShift("shift_segments"),
+      this.db.prepare("DELETE FROM shifts WHERE status = 'removing'"),
     ]);
     return {
       shifts: shifts!.meta.changes,
