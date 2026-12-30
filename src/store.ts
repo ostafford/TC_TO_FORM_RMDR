@@ -506,26 +506,27 @@ export class WorkList {
    * Join Shifts across the user's manual breaks (ADR-0001): a Shift with a
    * segment starting exactly where a break ends belongs to the Shift with a
    * segment ending exactly where that break starts. Deliveries can arrive in
-   * any order, so this runs after every write. The later Shift is folded into the
-   * earlier one, or if only the later was checked, the earlier into it (#166).
-   * Only a {@link FOLDABLE} Shift is folded: it has had no sends, so nothing
-   * hangs off its row. The earlier one keeps its own check if the later was
-   * known too late to have one.
+   * any order, so this runs after every write. Only a {@link FOLDABLE} Shift is
+   * folded, the later if both are: it has had no sends, so nothing hangs off
+   * its row.
    */
   async #joinAcrossBreaks(userId: number, graceSeconds: number): Promise<void> {
     for (let i = 0; i < MAX_JOINS; i++) {
       const pair = await this.db
         .prepare(
-          `SELECT CASE WHEN ${FOLDABLE("later.id")} THEN earlier.id ELSE later.id END AS keep,
-                  CASE WHEN ${FOLDABLE("later.id")} THEN later.id ELSE earlier.id END AS fold
-           FROM manual_breaks b
-           JOIN shift_segments before ON before.end_at = b.start_at
-           JOIN shifts earlier ON earlier.id = before.shift_id AND earlier.user_id = b.user_id AND earlier.deleted_at IS NULL
-           JOIN shift_segments after ON after.start_at = b.end_at
-           JOIN shifts later ON later.id = after.shift_id AND later.user_id = b.user_id AND later.deleted_at IS NULL
-           WHERE b.user_id = ? AND later.id != earlier.id
-             AND (${FOLDABLE("later.id")} OR (${FOLDABLE("earlier.id")} AND later.status != 'too_late'))
-           ORDER BY b.start_at LIMIT 1`,
+          `SELECT IIF(fold_later, earlier, later) AS keep, IIF(fold_later, later, earlier) AS fold
+           FROM (
+             SELECT earlier.id AS earlier, later.id AS later, later.status AS later_status, b.start_at AS break_at,
+                    ${FOLDABLE("later.id")} AS fold_later, ${FOLDABLE("earlier.id")} AS fold_earlier
+             FROM manual_breaks b
+             JOIN shift_segments before ON before.end_at = b.start_at
+             JOIN shifts earlier ON earlier.id = before.shift_id AND earlier.user_id = b.user_id AND earlier.deleted_at IS NULL
+             JOIN shift_segments after ON after.start_at = b.end_at
+             JOIN shifts later ON later.id = after.shift_id AND later.user_id = b.user_id AND later.deleted_at IS NULL
+             WHERE b.user_id = ? AND later.id != earlier.id
+           )
+           WHERE fold_later OR (fold_earlier AND later_status != 'too_late')
+           ORDER BY break_at LIMIT 1`,
         )
         .bind(userId)
         .first<{ keep: string; fold: string }>();
@@ -845,11 +846,15 @@ export class WorkList {
 
   /**
    * Claim a send before it goes out. Returns `true` when this caller holds the
-   * claim; `false` when it is already claimed or done, so the send must not go.
+   * claim; `false` when it is already claimed or done, or the Shift was folded
+   * into another meanwhile (#166), so the send must not go.
    */
   async claimSend(claimKey: string, shiftId: string, now: number): Promise<boolean> {
     const r = await this.db
-      .prepare("INSERT OR IGNORE INTO send_claims (claim_key, shift_id, state, claimed_at) VALUES (?, ?, 'claimed', ?)")
+      .prepare(
+        `INSERT OR IGNORE INTO send_claims (claim_key, shift_id, state, claimed_at)
+         SELECT ?1, ?2, 'claimed', ?3 WHERE EXISTS (SELECT 1 FROM shifts WHERE id = ?2)`,
+      )
       .bind(claimKey, shiftId, now)
       .run();
     return r.meta.changes === 1;

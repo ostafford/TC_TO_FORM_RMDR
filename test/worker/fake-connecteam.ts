@@ -99,7 +99,7 @@ export class FakeConnecteam {
   dayRemaining: number | null = null;
   /** Sent as `x-ratelimit-minute-limit` / `-minute-remaining` on every answer when set. */
   minute: { limit: number; remaining: number } | null = null;
-  readonly #stalls: Array<{ method: string; pathPrefix: string; reached: () => void; gate: Promise<number> }> = [];
+  readonly #stalls: Array<{ method: string; pathPrefix: string; reached: () => void; gate: Promise<number | null> }> = [];
   readonly dms: SentDm[] = [];
   readonly posts: { conversationId: string; senderId: number; text: string }[] = [];
   readonly #outages: Array<{ method: string; pathPrefix: string; status: number | null }> = [];
@@ -188,13 +188,13 @@ export class FakeConnecteam {
 
   /**
    * Hold the next call whose path starts with `pathPrefix` unanswered.
-   * `reached` resolves once it's made; `release(status)` answers it.
+   * `reached` resolves once it's made; `release(status)` answers it, with `null` as it normally would.
    */
-  stallNext(method: string, pathPrefix: string): { reached: Promise<void>; release: (status: number) => void } {
+  stallNext(method: string, pathPrefix: string): { reached: Promise<void>; release: (status: number | null) => void } {
     let reached!: () => void;
-    let release!: (status: number) => void;
+    let release!: (status: number | null) => void;
     const reachedP = new Promise<void>((r) => (reached = r));
-    const gate = new Promise<number>((r) => (release = r));
+    const gate = new Promise<number | null>((r) => (release = r));
     this.#stalls.push({ method, pathPrefix, reached, gate });
     return { reached: reachedP, release };
   }
@@ -224,7 +224,8 @@ export class FakeConnecteam {
     if (stall !== -1) {
       const [s] = this.#stalls.splice(stall, 1);
       s!.reached();
-      return json(await s!.gate, { detail: "released stall" });
+      const status = await s!.gate;
+      if (status !== null) return json(status, { detail: "released stall" });
     }
     const i = this.#scripted.findIndex((s) => s.method === method && url.pathname.startsWith(s.pathPrefix));
     const failure =

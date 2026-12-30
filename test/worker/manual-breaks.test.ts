@@ -123,6 +123,16 @@ describe("a lunch break", () => {
 });
 
 describe("a Shift that ends in a break with no resume", () => {
+  it("still gets its check when the part after the break is added too late to have one (#166)", async () => {
+    const late = END + 25 * HOUR;
+    await morningThenBreak();
+    await h.webhook(timeActivity({ eventType: "admin_add", userId: user, id: "ta-2", start: BACK, end: END }), { at: late });
+    // Nobody ended the break until now.
+    await h.webhook(manualBreak({ eventType: "admin_edit", userId: user, id: "br-1", start: LUNCH, end: BACK }), { at: late });
+    await h.tick(late + MINUTE);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
   it("ends at the break's end, so the break doesn't use up the Grace Period", async () => {
     const breakEnd = LUNCH + 40 * MINUTE;
     await morningThenBreak();
