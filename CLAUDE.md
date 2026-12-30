@@ -18,6 +18,13 @@ The five default labels (needs-triage, needs-info, ready-for-agent, ready-for-hu
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+## Merging
+
+Never merge a pull request, turn on auto-merge or push to `main`. Okky does
+that on GitHub. `.claude/hooks/no-merge.mjs` blocks it, but not in every kind
+of session, so this holds even where nothing stops you. Open the pull request,
+say it's ready, and stop.
+
 ## Tests
 
 The agreed seam is the Worker as a black box: `test/worker/`, driven through
