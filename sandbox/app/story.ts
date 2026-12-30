@@ -5,12 +5,12 @@
  * live, from 9:00 AM to 7:05 AM the next day.
  */
 import type { FakeSubmission, SentDm } from "../../test/worker/fake-connecteam.js";
-import { formSubmission, timeActivity } from "../../test/worker/webhooks.js";
+import { deletion, formSubmission, manualBreak, timeActivity } from "../../test/worker/webhooks.js";
 import { startClock } from "../shared/clock.js";
 import { play, type Expected, type Step } from "../shared/play.js";
 import type { Sandbox } from "../shared/start.js";
 import { COMPANY, person, type Does, type Gets, type Person } from "./company.js";
-import { CONNECTEAM_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
+import { CONNECTEAM_PATH, SCHEDULER_ID, SETTINGS, SUBMIT_PATH, type Held } from "./settings.js";
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -21,11 +21,107 @@ const AHEAD = 10 * HOUR;
 const wallClock = new Intl.DateTimeFormat("en-US", { timeZone: SETTINGS.TIME_ZONE, hour: "numeric", minute: "2-digit" });
 const show = (at: number) => wallClock.format(at * 1000);
 
+const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "Thu 31 Dec", as every message should write the day. Not the app's own function, so a mistake there shows. */
+function dayOf(midnight: number): string {
+  const day = new Date((midnight + AHEAD) * 1000);
+  return `${DAY_NAMES[day.getUTCDay()]} ${day.getUTCDate()} ${MONTH_NAMES[day.getUTCMonth()]}`;
+}
+
+const fullName = (firstName: string) => `${firstName} ${person(firstName).lastName}`;
+const scheduleId = (firstName: string) => `sandbox:${firstName}-scheduled-1`;
+
 /** What else happens that day, at times like the company's own. */
 export interface Extra {
   steps: (Omit<Step, "at"> & { at: string })[];
   /** More for some of the company to do, by first name. It mustn't change who gets what. */
   days: Record<string, Does[]>;
+}
+
+/**
+ * The message meant, about the right Shift, and nobody else's. It arrives at
+ * `at`, and `today` is the midnight the story's first day starts.
+ */
+export function expected(who: Person, gets: Gets, at: number, today: number): Expected {
+  const base = { at, to: who.firstName };
+  const shiftLine = (shift: string) => `Shift: ${dayOf(today)}, ${shift}\n`;
+  const others = (named: string[]) => COMPANY.map((p) => fullName(p.firstName)).filter((name) => !named.includes(name));
+  switch (gets.message) {
+    case "Reminder":
+      return { ...base, name: "Reminder", words: [`Hi ${who.firstName}`, "We haven't received your form for this shift yet.", shiftLine(gets.shift)] };
+    case "still clocked in Reminder":
+      return { ...base, name: '"still clocked in" Reminder', words: [`Hi ${who.firstName}`, "You're still clocked in, and we haven't received your form", shiftLine(gets.shift)] };
+    case "Escalation": {
+      const about = fullName(gets.about);
+      return { ...base, name: `Escalation about ${gets.about}`, words: ["MISSING COMPLIANCE FORM\n", `Employee: ${about}\n`, shiftLine(gets.shift)], without: others([about]) };
+    }
+    case "Escalation Summary": {
+      const named = Object.entries(gets.naming);
+      return {
+        ...base,
+        name: `Escalation Summary naming ${named.map(([firstName]) => firstName).join(", ")}`,
+        words: [`MISSING COMPLIANCE FORMS (${named.length})`, ...named.map(([firstName, shift]) => `- ${fullName(firstName)} · ${dayOf(today)}, ${shift}\n`)],
+        without: others(named.map(([firstName]) => fullName(firstName))),
+      };
+    }
+  }
+}
+
+type TimeClockDoes = Exclude<Extract<Does, { does: string }>["does"], `sends the Compliance Form${string}`>;
+
+/**
+ * The time clock's webhooks for one person's day, in the order Connecteam sends
+ * them (test/worker/manual-breaks.test.ts). Ask in the order things happen: it
+ * remembers the record they're on.
+ */
+function webhooksFor({ firstName, userId, scheduled }: Person) {
+  const base = { userId, timezone: SETTINGS.TIME_ZONE };
+  let records = 0;
+  let breaks = 0;
+  let shift: { id: string; start: number; end?: number } | undefined;
+  let onBreak: { id: string; start: number } | undefined;
+
+  const latest = () => {
+    if (!shift) throw new Error(`${firstName} has no Shift yet.`);
+    return shift;
+  };
+  const tell = (eventType: string) => timeActivity({ ...base, ...latest(), eventType, ...(scheduled ? { schedulerShiftId: scheduleId(firstName) } : {}) });
+  const newRecord = (times: { start: number; end?: number }) => (shift = { ...times, id: `${firstName}-shift-${++records}` });
+  const clockIn = (time: number) => {
+    newRecord({ start: time });
+    return tell("clock_in");
+  };
+  const clockOut = (time: number) => {
+    shift = { ...latest(), end: time };
+    return tell("clock_out");
+  };
+
+  return (does: TimeClockDoes, time: number): { eventType: string; eventTimestamp: number }[] => {
+    switch (does) {
+      case "clocks in":
+        return [clockIn(time)];
+      case "clocks out":
+        return [clockOut(time)];
+      case "starts a break":
+        onBreak = { id: `${firstName}-break-${++breaks}`, start: time };
+        return [clockOut(time), manualBreak({ ...base, ...onBreak, eventType: "clock_in" })];
+      case "ends the break": {
+        if (!onBreak) throw new Error(`${firstName} isn't on a break.`);
+        const ended = manualBreak({ ...base, ...onBreak, end: time, eventType: "clock_out" });
+        onBreak = undefined;
+        return [ended, clockIn(time)];
+      }
+      case "has the Shift deleted by an Admin":
+        return [deletion({ userId, id: latest().id, at: time })];
+      case "has the Shift added back by an Admin": {
+        const { start, end } = latest();
+        newRecord({ start, ...(end === undefined ? {} : { end }) });
+        // Sent when the Admin adds it, not when the Shift ended.
+        return [{ ...tell("admin_add"), eventTimestamp: time }];
+      }
+    }
+  };
 }
 
 /** Plays the whole company's day and night, saying each step. Throws if anyone's messages aren't as their entry says. */
@@ -51,60 +147,52 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
     if (status !== 200) throw new Error(`${who.firstName}: the app answered ${status} to the ${payload.eventType} webhook.`);
   }
 
+  // One entry each, as `addScheduledShift` keeps them: under V1's key, with an id like V1's.
+  const scheduledShifts: Held["scheduledShifts"] = company.flatMap(({ firstName, userId, scheduled }) =>
+    scheduled ? [[`1:${SCHEDULER_ID}:${scheduleId(firstName)}`, { id: scheduleId(firstName), startTime: at(scheduled.from), endTime: at(scheduled.to), assignedUserIds: [userId] }]] : [],
+  );
+  const { status } = await sandbox.fetch(CONNECTEAM_PATH, { method: "PUT", body: JSON.stringify({ scheduledShifts }) });
+  if (status !== 200) throw new Error(`The pretend Connecteam answered ${status} to the Scheduled Shifts.`);
+
   const steps: Step[] = extra.steps.map((step) => ({ ...step, at: at(step.at) }));
   for (const who of company) {
-    let clockedIn: number | undefined;
-    for (const did of [...(who.day ?? []), ...(extra.days[who.firstName] ?? [])]) {
+    const { firstName, userId } = who;
+    const days = [...(who.day ?? []), ...(extra.days[firstName] ?? [])];
+    const toldBy = webhooksFor(who);
+    for (const did of days) {
       const time = at(did.at);
       if ("note" in did) {
         steps.push({ at: time, what: did.note });
         continue;
       }
-      if (did.does === "clocks in") clockedIn = time;
-      const record = { userId: who.userId, id: `${who.firstName}-shift-1`, start: clockedIn ?? time, timezone: SETTINGS.TIME_ZONE };
-      const form: FakeSubmission = {
-        formSubmissionId: `${who.firstName}-form-${time}`,
-        formId: Number(SETTINGS.COMPLIANCE_FORM_ID),
-        submittingUserId: who.userId,
-        submissionTimestamp: time,
-      };
+      const what = `${firstName} ${did.does}`;
+      if (did.does === "sends the Compliance Form" || did.does === "sends the Compliance Form, but its webhook never arrives") {
+        const form: FakeSubmission = {
+          formSubmissionId: `${firstName}-form-${time}`,
+          formId: Number(SETTINGS.COMPLIANCE_FORM_ID),
+          submittingUserId: userId,
+          submissionTimestamp: time,
+        };
+        steps.push({
+          at: time,
+          what,
+          async run() {
+            const { status } = await sandbox.fetch(SUBMIT_PATH, { method: "POST", body: JSON.stringify(form) });
+            if (status !== 200) throw new Error(`${firstName}: the pretend Connecteam answered ${status} to the Compliance Form.`);
+            if (did.does === "sends the Compliance Form") await webhook(who, formSubmission(form));
+          },
+        });
+        continue;
+      }
+      const payloads = toldBy(did.does, time);
       steps.push({
         at: time,
-        what: `${who.firstName} ${did.does}`,
+        what,
         async run() {
-          if (did.does === "clocks in") await webhook(who, timeActivity({ ...record, eventType: "clock_in" }));
-          else if (did.does === "clocks out") await webhook(who, timeActivity({ ...record, eventType: "clock_out", end: time }));
-          else {
-            const { status } = await sandbox.fetch(SUBMIT_PATH, { method: "POST", body: JSON.stringify(form) });
-            if (status !== 200) throw new Error(`${who.firstName}: the pretend Connecteam answered ${status} to the Compliance Form.`);
-            if (did.does === "sends the Compliance Form") await webhook(who, formSubmission(form));
-          }
+          for (const payload of payloads) await webhook(who, payload);
         },
       });
     }
-  }
-
-  const fullName = (firstName: string) => `${firstName} ${person(firstName).lastName}`;
-  const everyone = company.map((p) => fullName(p.firstName));
-  const others = (named: string[]) => everyone.filter((name) => !named.includes(name));
-
-  /** The words that make a message the one meant, and nobody else's. */
-  function expected(who: Person, gets: Gets): Expected {
-    const base = { at: at(gets.at), to: who.firstName };
-    if (gets.message === "Reminder") {
-      return { ...base, name: "Reminder", words: [`Hi ${who.firstName}`, "We haven't received your form for this shift yet."] };
-    }
-    if (gets.message === "Escalation") {
-      const about = fullName(gets.about);
-      return { ...base, name: `Escalation about ${gets.about}`, words: ["MISSING COMPLIANCE FORM\n", `Employee: ${about}\n`], without: others([about]) };
-    }
-    const named = gets.naming.map(fullName);
-    return {
-      ...base,
-      name: `Escalation Summary naming ${gets.naming.join(", ")}`,
-      words: [`MISSING COMPLIANCE FORMS (${named.length})`, ...named.map((n) => `- ${n} · `)],
-      without: others(named),
-    };
   }
 
   let seen = 0;
@@ -112,7 +200,7 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
     {
       people: company.map((p) => p.firstName),
       steps,
-      expected: company.flatMap((who) => (who.gets ?? []).map((gets) => expected(who, gets))),
+      expected: company.flatMap((who) => (who.gets ?? []).map((gets) => expected(who, gets, at(gets.at), today))),
       until: at("7:05 AM tomorrow"),
     },
     {

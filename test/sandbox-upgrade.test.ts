@@ -19,7 +19,10 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     expect(status, output).toBe(0);
     expect(output).toMatch(/The live app is [0-9a-f]{7}, with \d+ migrations\./);
     expect(output).toMatch(/10:00 PM +The new migrations? runs?: .*9999_made_up\.sql\n/);
-    expect(output).toMatch(/\n +\| shifts +4 records before, 4 after\n/);
+    expect(output).toMatch(/\n +\| shifts +8 records before, 8 after\n/);
+    // The breaks and deleted Shifts (#184).
+    expect(output).toMatch(/\n +\| manual_breaks +1 records before, 1 after\n/);
+    expect(output).toMatch(/\n +\| deleted_records +2 records before, 2 after\n/);
     expect(output).toMatch(/\n +\| made_up +new, 0 records\n/);
     expect(output).toMatch(/10:00 PM +The live app carries on, on the changed database\n/);
     expect(output).toMatch(/10:05 PM +The new app takes over\n/);
@@ -27,9 +30,10 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     expect(output).toMatch(/10:02 PM +Sam clocks in\n[^]*10:05 PM[^]*10:06 PM +Olive clocks in\n[^]*10:10 PM +Sam clocks out\n[^]*10:15 PM +Sam sends the Compliance Form\n/);
 
     // The live app's Reminders, and the new app's Escalation Summary.
-    expect(output.match(/Hi \w+ 👋/g)).toHaveLength(3);
-    expect(output.match(/NEW APP/g)).toHaveLength(1);
-    expect(output.slice(output.indexOf("Escalation Summary naming Mia"))).toContain("NEW APP: each was reminded at least 13 hours 30 minutes ago.");
+    expect(output.match(/Hi \w+ 👋/g)).toHaveLength(6);
+    expect(output.match(/NEW APP/g)).toHaveLength(2);
+    expect(output).toMatch(/Priya and Olive get the Escalation Summary naming Mia, Ella, Finn, Hugo:\n(?: +\|.*\n)+ +\| NEW APP: each was reminded at least 11 hours 59 minutes ago\.\n/);
+    expect(output).toMatch(/Sam gets the Escalation Summary naming Mia:\n(?: +\|.*\n)+ +\| NEW APP: each was reminded at least 13 hours 30 minutes ago\.\n/);
     expect(output.slice(output.indexOf("Who got what:"))).toMatch(
       new RegExp(
         [
@@ -37,9 +41,13 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
           "Noah +nothing",
           "Ava +5:30 PM Reminder",
           "Leo +1:30 PM Reminder",
+          "Ella +5:30 PM Reminder",
+          'Finn +5:30 PM "still clocked in" Reminder',
+          "Gus +nothing",
+          "Hugo +7:01 PM Reminder",
           "Sam +7:00 AM Escalation Summary naming Mia",
-          "Priya +5:30 PM Escalation about Leo, 7:00 AM Escalation Summary naming Mia",
-          "Olive +5:30 PM Escalation about Leo, 7:00 AM Escalation Summary naming Mia",
+          "Priya +5:30 PM Escalation about Leo, 7:00 AM Escalation Summary naming Mia, Ella, Finn, Hugo",
+          "Olive +5:30 PM Escalation about Leo, 7:00 AM Escalation Summary naming Mia, Ella, Finn, Hugo",
           "Ben +nothing",
         ].join("\\n +") + "\\n\\n✓",
       ),
@@ -52,8 +60,8 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     );
     expect(status).not.toBe(0);
     expect(output).toMatch(/9:30 PM +Mia's Escalation is due/);
-    expect(output).toContain("At 10:00 PM, the new migrations damaged what the live app had saved:\nshift_segments: 1 of its 4 records was lost or changed (4 before, 3 after).");
-    expect(output).toMatch(/\nshifts +4 records before, 4 after\n/);
+    expect(output).toContain("At 10:00 PM, the new migrations damaged what the live app had saved:\nshift_segments: 1 of its 8 records was lost or changed (8 before, 7 after).");
+    expect(output).toMatch(/\nshifts +8 records before, 8 after\n/);
     expect(output).not.toContain("carries on");
   });
 });
