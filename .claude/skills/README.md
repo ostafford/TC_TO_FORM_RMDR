@@ -1,32 +1,40 @@
 # Skills for agents working in this repo
 
-Copied from Matt Pocock's public skills so that a scheduled cloud run can use
-them. Such a run gets the skills saved in the repo, not the plugins on
-someone's own computer or account.
+Matt Pocock's public skills, copied here so that a scheduled cloud run can use
+them. Such a run gets the skills saved in the repo, not the plugins on someone's
+own computer or account.
 
-| Skill | What it's for |
-| --- | --- |
-| `diagnosing-bugs` | Reproduce a bug before fixing it |
-| `tdd` | Write a failing test, then the code that passes it |
-| `code-review` | Compare a branch with `main`, against the repo's standards and the issue. Replaces Claude Code's own `code-review` in this repo |
-| `codebase-design` | Words for describing how code is laid out. `tdd` refers to it |
+`CLAUDE.md` says which skill to use when, and which rules win over any skill.
 
-- **Source:** <https://github.com/mattpocock/skills>, folder `skills/engineering`
+- **Source:** <https://github.com/mattpocock/skills>, the four folders in
+  `skills/` that hold skills: `engineering`, `productivity`, `misc` and
+  `in-progress`. Matt calls the last one beta, and no longer maintains `misc`.
 - **Commit:** `558baad362af1352fb24c7998d758ba15ed8d581` (28 December 2026)
-- **Licence:** MIT, in [`LICENSE-mattpocock-skills`](LICENSE-mattpocock-skills)
+- **Licence:** MIT, in [`LICENSE-mattpocock-skills`](LICENSE-mattpocock-skills).
+  Part of `pr` comes from HumanLayer's `show-me` skill, also MIT, in
+  [`LICENSE-humanlayer-skills`](LICENSE-humanlayer-skills).
 
-The files are unchanged. Only each skill's `agents/openai.yaml` is left out: it's
-a label for another tool.
+## What differs from Matt's
+
+- **Agents can start every skill here.** Matt marks 24 of them for a person only.
+  That one line, `disable-model-invocation`, is `false` in these copies. The
+  change has a commit of its own, so it can be undone.
+- **`git-guardrails-claude-code` is left out.** It blocks every push, so a run
+  couldn't open its pull request, and this repo has its own guard in
+  `.claude/hooks/`.
+- **`agents/openai.yaml` is left out of each skill.** It's a label for another tool.
+
+`code-review` here replaces Claude Code's own skill of that name.
 
 ## Updating them
 
 They don't update by themselves. To update, in a new branch:
 
-1. Copy the four folders and the licence again from the source, without the
-   `agents` folders.
-2. Read what changed (`git diff`), because agents follow these files. Check
-   whether a skill now refers to one that isn't here.
-3. Change the commit above, and open a pull request.
+1. Copy the skills and the licences again from the source, without the `agents`
+   folders and the skill left out above. Commit that.
+2. Read what changed (`git diff`), because agents follow these files.
+3. Set `disable-model-invocation` to `false` again, in a commit of its own.
+4. Change the source commit above, and open a pull request.
 
-Don't edit the copies: the next update would undo it. Rules for this repo
-belong in `CLAUDE.md`.
+Don't edit the copies otherwise: the next update would undo it. Rules for this
+repo belong in `CLAUDE.md`, and lessons in `docs/agents/lessons.md`.

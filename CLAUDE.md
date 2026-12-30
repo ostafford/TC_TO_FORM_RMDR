@@ -18,6 +18,58 @@ The five default labels (needs-triage, needs-info, ready-for-agent, ready-for-hu
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+### Lessons
+
+Read `docs/agents/lessons.md` before you plan a change: mistakes earlier runs
+made here. It also says when to add one, in the same pull request as the work.
+
+### Rules that win over any skill
+
+You may start any skill in `.claude/skills/`. Being able to start one isn't
+permission for every step in it. Whatever a skill says:
+
+- Leave merging into `main`, pushing to `main` and deploying to Okky.
+- Leave `.claude/hooks/`, `.claude/settings.json`, GitHub's rules and existing
+  tests as strict as they are.
+- Leave issues open. Merging a pull request that says "Closes #" closes its issue.
+
+You may triage issues and add `ready-for-agent` yourself, once an issue says what
+"done" means and how to test it. One you can't make that clear gets
+`ready-for-human` instead. So does one you'd close as `wontfix`: say why in a
+comment.
+
+In an unattended run nobody answers. Where a skill asks a person, make a
+sensible choice and record it in the pull request, or on the issue when
+triaging. If you can't choose safely, the issue is stuck: comment on it, starting
+"Stuck:", with your one question, and swap its label for `ready-for-human`.
+Finish the work in the same run rather than handing it to a background agent,
+which ends when the run does.
+
+### Which skill, when
+
+- **Something is broken:** `diagnosing-bugs`, then `tdd` for the fix.
+- **Building a ticket:** `implement`, which uses `tdd` and `code-review`. For a
+  whole spec with tickets, `implement-spec`.
+- **Checking a branch before its pull request:** `code-review`.
+- **Writing the pull request:** `pr` for evidence and merge danger, under a
+  plain-English summary.
+- **A fact from outside the repo:** `research`.
+- **A design question that needs trying out:** `prototype`. For the shape of a
+  module, `codebase-design`.
+- **A new term or a lasting decision:** `domain-modeling`.
+- **An issue that isn't ready to build:** `triage`.
+- **A plan to split up:** `to-spec`, then `to-tickets`. If the way there isn't
+  clear yet, `wayfinder`.
+- **The same mistake twice, or a run that went badly:** `retro`, then a lesson.
+- **The code has become hard to change:** `improve-codebase-architecture`.
+- **Editing this file, a lesson or a skill:** `writing-for-agents`.
+- **Steps only a person can do:** `wizard`.
+- **Not sure:** `ask-matt`.
+
+The rest are for planning with a person (`grill-me`, `grill-with-docs`,
+`loop-me`), teaching, writing articles or other kinds of repo. `docs/agents/` is
+already set up, so `setup-matt-pocock-skills` has nothing to do here.
+
 ## Merging
 
 Never merge a pull request, turn on auto-merge or push to `main`. Okky does
