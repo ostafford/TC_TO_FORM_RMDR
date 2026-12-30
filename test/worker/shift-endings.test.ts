@@ -2,8 +2,8 @@
  * #22: every way a Shift ends gets checked, not just a normal clock-out, and
  * corrections never cause repeat messages. User stories 29, 32, 33 and 34 on #19.
  */
-import { describe, it, expect, beforeEach } from "vitest";
-import { FORM_ID, deletion, harness, resetDb, timeActivity } from "./harness.js";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { FORM_ID, deletion, formSubmission, harness, resetDb, timeActivity } from "./harness.js";
 
 // Tue 6 Oct 2026, 9:00 am to 5:02 pm in Sydney (AEDT, UTC+11).
 const START = Date.UTC(2026, 9, 5, 22, 0) / 1000;
@@ -283,6 +283,26 @@ describe("a delivery older than its record's delete, arriving after it (#151)", 
     await h.webhook(event("clock_out"), { at: DELETED + MINUTE });
     await h.tick(END + GRACE);
     await h.tick(END + 5 * HOUR);
+    expect(h.ct.calls).toEqual([]);
+  });
+
+  it("leaves no Shift behind to take a submission", async () => {
+    await h.webhook(deleted());
+    await h.webhook(clockIn(), { at: DELETED + MINUTE });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await h.webhook(formSubmission({ formSubmissionId: "s-1", formId: FORM_ID, submittingUserId: JORDAN.userId, submissionTimestamp: DELETED + HOUR }));
+    const line = JSON.parse(String(log.mock.calls.at(-1)![0])) as Record<string, unknown>;
+    log.mockRestore();
+    expect(line).toMatchObject({ eventType: "form_submission", creditedTo: null });
+  });
+
+  it("handled at the same moment as the delete, doesn't leave the Shift behind", async () => {
+    h.beforeDelete = async () => {
+      await h.webhook(event("clock_out"), { at: DELETED });
+    };
+    await h.webhook(deleted());
+    expect(h.beforeDelete).toBeNull();
+    await h.tick(END + GRACE);
     expect(h.ct.calls).toEqual([]);
   });
 

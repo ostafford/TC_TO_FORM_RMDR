@@ -197,6 +197,17 @@ describe("a break delivery older than the break's delete, arriving after it (#15
     expect(h.ct.dms).toHaveLength(1);
   });
 
+  it("handled at the same moment as the delete, doesn't leave the Shift on the break", async () => {
+    await segment("clock_out", "ta-1", START, LUNCH);
+    h.beforeDelete = async () => {
+      await brk("clock_in", "br-1", LUNCH);
+    };
+    await deleteBreak();
+    expect(h.beforeDelete).toBeNull();
+    await h.tick(LUNCH + GRACE);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
   it("still counts when it's newer than the delete", async () => {
     await segment("clock_out", "ta-1", START, LUNCH);
     await deleteBreak();

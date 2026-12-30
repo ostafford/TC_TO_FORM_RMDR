@@ -55,6 +55,13 @@ export interface SegmentWrite {
   activity: TimeActivity;
 }
 
+/** A delete delivery for a Shift Segment or a manual break: it names the record only. */
+export interface RecordDelete {
+  timeActivityId: string;
+  /** The delivery's `eventTimestamp`: an older delivery for the record is ignored (#151). */
+  eventAt: number | null;
+}
+
 /** How long a cron run holds the Shifts it took. Longer than any one run. */
 const LEASE_SECONDS = 5 * 60;
 
@@ -278,8 +285,8 @@ export class WorkList {
    *   the delivery is older than the last one applied (#83). A sweep write
    *   always applies.
    * - A delivery older than its record's delete changes nothing (#151): a late
-   *   clock-out doesn't bring back a deleted Shift. Every statement that could
-   *   checks this itself, so a delete landing meanwhile is seen too.
+   *   clock-out doesn't bring back a deleted Shift. Each statement that could
+   *   bring it back checks this itself, so a delete landing meanwhile is seen.
    * - A Shift not yet checked (`open` or `grace`) takes its times from its
    *   segments and breaks, and once it has an end, its Grace Period is timed
    *   from that end. An edit before the check moves the Grace Period with it.
@@ -330,7 +337,7 @@ export class WorkList {
           a.id,
           eventAt,
         ),
-      // A saved record means the Shift exists again, if a delete got there first.
+      // A saved record means the Shift exists again, if a delete no newer than it got there first.
       this.db
         .prepare(`UPDATE shifts SET deleted_at = NULL WHERE id = ?1 AND ${NOT_DELETED_SINCE("?2", "?3")}`)
         .bind(shiftId, a.id, eventAt),
@@ -388,17 +395,14 @@ export class WorkList {
    * through it. A break never recorded changes no Shift, but its delete is
    * remembered (#151).
    */
-  async deleteBreak(
-    d: { timeActivityId: string; eventAt: number | null },
-    opts: { gracePeriodMinutes: number; now: number },
-  ): Promise<void> {
+  async deleteBreak(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
+    await this.#rememberDelete(d);
     const known = await this.db
       .prepare("SELECT user_id, start_at FROM manual_breaks WHERE time_activity_id = ?")
       .bind(d.timeActivityId)
       .first<{ user_id: number; start_at: number }>();
     const from = known ? await this.#shiftEndingAt(known.user_id, known.start_at) : null;
     await this.db.batch([
-      ...this.#rememberDelete(d),
       this.db.prepare("DELETE FROM manual_breaks WHERE time_activity_id = ?").bind(d.timeActivityId),
       ...(from ? this.#refreshTimes(from, opts.gracePeriodMinutes * 60) : []),
     ]);
@@ -407,17 +411,20 @@ export class WorkList {
   /**
    * Remember when a record was deleted, so an older delivery for it is ignored
    * (#151). A delete with no `eventTimestamp` leaves nothing to compare with.
+   *
+   * Saved before the delete looks up what's recorded: an older delivery handled
+   * at the same moment either lands first, and is found and deleted, or lands
+   * after, and is ignored.
    */
-  #rememberDelete(d: { timeActivityId: string; eventAt: number | null }): D1PreparedStatement[] {
-    if (d.eventAt === null) return [];
-    return [
-      this.db
-        .prepare(
-          `INSERT INTO deleted_records (time_activity_id, event_at) VALUES (?, ?)
-           ON CONFLICT (time_activity_id) DO UPDATE SET event_at = MAX(excluded.event_at, deleted_records.event_at)`,
-        )
-        .bind(d.timeActivityId, d.eventAt),
-    ];
+  async #rememberDelete(d: RecordDelete): Promise<void> {
+    if (d.eventAt === null) return;
+    await this.db
+      .prepare(
+        `INSERT INTO deleted_records (time_activity_id, event_at) VALUES (?, ?)
+         ON CONFLICT (time_activity_id) DO UPDATE SET event_at = MAX(excluded.event_at, deleted_records.event_at)`,
+      )
+      .bind(d.timeActivityId, d.eventAt)
+      .run();
   }
 
   /** The user's Shift with a segment ending exactly at `at`, or `null`. */
@@ -531,22 +538,15 @@ export class WorkList {
    * skips it while `deleted_at` is set. A segment that was never recorded
    * changes no Shift, but its delete is remembered (#151).
    */
-  async deleteSegment(
-    d: { timeActivityId: string; eventAt: number | null },
-    opts: { gracePeriodMinutes: number; now: number },
-  ): Promise<void> {
+  async deleteSegment(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     const now = opts.now;
+    await this.#rememberDelete(d);
     const known = await this.db
       .prepare("SELECT shift_id FROM shift_segments WHERE time_activity_id = ?")
       .bind(d.timeActivityId)
       .first<{ shift_id: string }>();
-    const remember = this.#rememberDelete(d);
-    if (!known) {
-      if (remember.length > 0) await this.db.batch(remember);
-      return;
-    }
+    if (!known) return;
     await this.db.batch([
-      ...remember,
       this.db.prepare("DELETE FROM shift_segments WHERE time_activity_id = ?").bind(d.timeActivityId),
       ...this.#refreshTimes(known.shift_id, opts.gracePeriodMinutes * 60),
       this.db
