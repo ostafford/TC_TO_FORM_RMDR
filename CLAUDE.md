@@ -23,6 +23,25 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
 Read `docs/agents/lessons.md` before you plan a change: mistakes earlier runs
 made here. It also says when to add one, in the same pull request as the work.
 
+### Who does what
+
+- **Agents, on their own:** triage issues, add `ready-for-agent` once an issue
+  says what "done" means and how to test it, build, test, review, file follow-up
+  issues and open the pull request.
+- **Okky:** reads and merges every pull request, and settles what an agent
+  couldn't make clear.
+- **Going live** is a separate step after the merge. Okky approves it each time.
+
+In an unattended run nobody answers. Where a skill asks a person, make a
+sensible choice and record it in the pull request, or on the issue when
+triaging. Finish in the same run rather than handing over to a background agent,
+which ends when the run does.
+
+**Stuck:** after three tries that leave an issue unclear, or its checks failing,
+stop. Comment on the issue, starting "Stuck:", with what you tried and the one
+question Okky needs to answer. Then swap its label for `ready-for-human`. Okky
+settles it, perhaps with `grill-me` or `wayfinder`, and labels it again.
+
 ### Rules that win over any skill
 
 You may start any skill in `.claude/skills/`. Being able to start one isn't
@@ -31,19 +50,8 @@ permission for every step in it. Whatever a skill says:
 - Leave merging into `main`, pushing to `main` and deploying to Okky.
 - Leave `.claude/hooks/`, `.claude/settings.json`, GitHub's rules and existing
   tests as strict as they are.
-- Leave issues open. Merging a pull request that says "Closes #" closes its issue.
-
-You may triage issues and add `ready-for-agent` yourself, once an issue says what
-"done" means and how to test it. One you can't make that clear gets
-`ready-for-human` instead. So does one you'd close as `wontfix`: say why in a
-comment.
-
-In an unattended run nobody answers. Where a skill asks a person, make a
-sensible choice and record it in the pull request, or on the issue when
-triaging. If you can't choose safely, the issue is stuck: comment on it, starting
-"Stuck:", with your one question, and swap its label for `ready-for-human`.
-Finish the work in the same run rather than handing it to a background agent,
-which ends when the run does.
+- Leave issues open. Merging a pull request that says "Closes #" closes its
+  issue. Treat one you'd close as `wontfix` as stuck.
 
 ### Which skill, when
 
