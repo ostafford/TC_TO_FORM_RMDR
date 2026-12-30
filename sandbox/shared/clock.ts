@@ -1,5 +1,5 @@
 /**
- * The story's clock: it moves only when told to, and plays every cron run due
+ * A clock that moves only when told to, and plays every cron run due
  * on the way, in order. Times are in Unix seconds.
  */
 import type { Sandbox } from "./start.js";
@@ -29,7 +29,7 @@ export function startClock(sandbox: Sandbox, from: number): Clock {
       return now;
     },
     async goTo(time) {
-      if (!(time >= now)) throw new Error(`The clock can't go back from ${now} to ${time}.`);
+      if (!Number.isFinite(time) || time < now) throw new Error(`The clock can't go back from ${now} to ${time}.`);
       for (let run = (Math.floor(now / MINUTE) + 1) * MINUTE; run <= time; run += MINUTE) {
         now = run;
         await sandbox.cron(EVERY_MINUTE, new Date(run * 1000));

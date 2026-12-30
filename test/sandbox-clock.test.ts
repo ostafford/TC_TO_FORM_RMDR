@@ -50,7 +50,8 @@ describe("the clock", { timeout: 30_000 }, () => {
   it("refuses to go back, and plays nothing", async () => {
     const { clock, diary } = await diaryApp("2026-12-31T23:57:00Z");
     await expect(clock.goTo(at("2026-12-31T23:56:59Z"))).rejects.toThrow("can't go back");
-    await expect(clock.goTo(NaN)).rejects.toThrow();
+    await expect(clock.goTo(NaN)).rejects.toThrow("can't go back");
+    await expect(clock.goTo(Infinity)).rejects.toThrow("can't go back");
     expect(clock.now).toBe(at("2026-12-31T23:57:00Z"));
     expect(await diary()).toEqual([]);
   });
@@ -61,6 +62,6 @@ describe("the clock", { timeout: 30_000 }, () => {
     ["a second cron", ["* * * * *", "0 9 * * *"]],
   ])("won't start on %s, rather than leave runs out", async (_what, crons) => {
     const sandbox = await start(app(DIARY_APP, { triggers: { crons } }));
-    expect(() => startClock(sandbox, 0)).toThrow("* * * * *");
+    expect(() => startClock(sandbox, 0)).toThrow("can only play");
   });
 });

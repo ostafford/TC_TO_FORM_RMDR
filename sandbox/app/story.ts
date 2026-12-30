@@ -19,14 +19,19 @@ const AHEAD = 10 * HOUR;
 const wallClock = new Intl.DateTimeFormat("en-US", { timeZone: SETTINGS.TIME_ZONE, hour: "numeric", minute: "2-digit" });
 const show = (at: number) => wallClock.format(at * 1000);
 
-type Person = typeof SAM;
+type Person = { userId: number; firstName: string };
 
 /** Plays the story, saying each step. Throws if a message is missing, early, extra or to someone else. */
 export async function playMissedForm(sandbox: Sandbox, say: (line: string) => void): Promise<void> {
+  // Today, as migration 0016 uses the real time.
   const today = Math.floor((Date.now() / 1000 + AHEAD) / DAY) * DAY - AHEAD;
   const tomorrow = today + DAY;
   const start = today + 9 * HOUR;
   const end = today + 17 * HOUR;
+  // Written out, not worked out from the settings: a changed setting must fail the story.
+  const graceEnds = end + 30 * MINUTE;
+  const escalationDue = today + 21.5 * HOUR;
+  const quietHoursEnd = tomorrow + 7 * HOUR;
 
   // A minute early, so the 9:00 AM cron run is the first.
   const clock = startClock(sandbox, start - MINUTE);
@@ -86,12 +91,12 @@ export async function playMissedForm(sandbox: Sandbox, say: (line: string) => vo
   await deliver("clock_out");
   tell("Mia clocks out without the Compliance Form");
 
-  await nothingUntil(end + 29 * MINUTE, "Mia should have no messages", "Mia has no messages");
-  await oneMessageAt(end + 30 * MINUTE, MIA, "Reminder", ["We haven't received your form for this shift yet."]);
-  await nothingUntil(end + 35 * MINUTE, "Mia should have no more messages", "Still that one message");
+  await nothingUntil(graceEnds - MINUTE, "Mia should have no messages", "Mia has no messages");
+  await oneMessageAt(graceEnds, MIA, "Reminder", ["We haven't received your form for this shift yet."]);
+  await nothingUntil(graceEnds + 5 * MINUTE, "Mia should have no more messages", "Still that one message");
 
-  await nothingUntil(today + 21.5 * HOUR, "Sam should have no messages", "Mia's Escalation is due, but Quiet Hours hold it");
-  await nothingUntil(tomorrow + 7 * HOUR - MINUTE, "Sam should have no messages", "Sam has no messages");
-  await oneMessageAt(tomorrow + 7 * HOUR, SAM, "Escalation Summary", ["MISSING COMPLIANCE FORMS (1)", `${MIA.firstName} ${MIA.lastName}`]);
-  await nothingUntil(tomorrow + 7 * HOUR + 5 * MINUTE, "Nobody should have more messages", "Nothing more. Mia still has only her Reminder");
+  await nothingUntil(escalationDue, "Sam should have no messages", "Mia's Escalation is due, but Quiet Hours hold it");
+  await nothingUntil(quietHoursEnd - MINUTE, "Sam should have no messages", "Sam has no messages");
+  await oneMessageAt(quietHoursEnd, SAM, "Escalation Summary", ["MISSING COMPLIANCE FORMS (1)", `${MIA.firstName} ${MIA.lastName}`]);
+  await nothingUntil(quietHoursEnd + 5 * MINUTE, "Nobody should have more messages", "Nothing more. Mia still has only her Reminder");
 }

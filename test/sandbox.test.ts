@@ -1,5 +1,5 @@
 /**
- * `npm run sandbox` as a person runs it (#175), in a copy of the repo, so a
+ * `npm run sandbox` as a person runs it (#175, #177), in a copy of the repo, so a
  * test can plant a `.dev.vars` without touching a real one.
  */
 import { describe, expect, it } from "vitest";
@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { unstable_readConfig } from "wrangler";
 import { migrate } from "../sandbox/app/database.js";
-import { DATABASES, SETTINGS } from "../sandbox/app/settings.js";
+import { DATABASES, SAM, SETTINGS } from "../sandbox/app/settings.js";
 import { playMissedForm } from "../sandbox/app/story.js";
 import { startSandbox, type Sandbox } from "../sandbox/shared/start.js";
 
@@ -92,7 +92,7 @@ describe("npm run sandbox", { timeout: 60_000 }, () => {
   it.each([
     ["the Reminder comes early", 'GRACE_PERIOD_MINUTES: "30"', 'GRACE_PERIOD_MINUTES: "29"', "no messages at 5:29 PM, but 1 went out"],
     ["the Reminder never comes", 'GRACE_PERIOD_MINUTES: "30"', 'GRACE_PERIOD_MINUTES: "300"', "nothing went out"],
-    ["Quiet Hours don't hold the Escalation", 'QUIET_HOURS_ENABLED: "true"', 'QUIET_HOURS_ENABLED: "false"', "no messages at 9:30 PM, but 1 went out"],
+    ["Quiet Hours don't hold the Escalation", 'QUIET_HOURS_ENABLED: "true"', 'QUIET_HOURS_ENABLED: "false"', `no messages at 9:30 PM, but 1 went out. The first went to user ${SAM.userId}:\nMISSING COMPLIANCE FORM`],
   ])("exits with an error when %s", async (_what, from, to, message) => {
     const { status, output } = await withChange("sandbox/app/settings.ts", from, to);
     expect(status).not.toBe(0);
@@ -114,12 +114,13 @@ it("plays every minute once and in order, from Mia's clock-in to 7:05 AM", { tim
     const recorded: Sandbox = {
       ...sandbox,
       cron(cron, time) {
+        expect(cron).toBe("* * * * *");
         played.push(time.getTime());
         return sandbox.cron(cron, time);
       },
     };
     await playMissedForm(recorded, () => {});
-    const brisbane = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { timeZone: "Australia/Brisbane" });
+    const brisbane = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { timeZone: SETTINGS.TIME_ZONE });
     expect(brisbane(played[0]!)).toBe("9:00:00 AM");
     expect(brisbane(played.at(-1)!)).toBe("7:05:00 AM");
     // 9:00 AM to 7:05 AM the next day, both included.
