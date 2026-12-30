@@ -18,14 +18,16 @@ export type GoneSetting = "form" | "publisher" | "board";
  * sweep's reads failing (#33). key: Connecteam rejected the API key, so work
  * is paused (#34). form, publisher, board: that setting points at something
  * gone (#34). webhook: clock-outs not arriving (#34). allowance: the daily API
- * allowance more than 80% used (#34).
+ * allowance more than 80% used (#34). recipients: an Escalation had nobody to
+ * go to (#152).
  */
-export type AlertCondition = "messages" | "sweep" | "key" | GoneSetting | "webhook" | "allowance";
+export type AlertCondition = "messages" | "sweep" | "key" | GoneSetting | "webhook" | "allowance" | "recipients";
 
 /**
  * A send that didn't reach someone, as the alerts list it: `failed` (it kept
  * failing, so it was never sent), `unconfirmed` (it may have gone out) or
- * `skipped` (more than an hour overdue when work resumed, #34).
+ * `skipped` (never tried: more than an hour overdue when work resumed, #34, or
+ * an Escalation with no recipients, #152).
  */
 export interface MissedSend {
   kind: SendKind;
@@ -154,6 +156,21 @@ export function allowanceUsed(): string {
   );
 }
 
+/**
+ * ALERT · NO ONE TO ESCALATE TO (#152): Escalations came due with no
+ * recipients, listing the employees whose Missed Forms weren't escalated.
+ */
+export function noOneToEscalateTo(input: { sends: MissedSend[] }): string {
+  const n = input.sends.length;
+  return fit(
+    (names) =>
+      `ALERT · NO ONE TO ESCALATE TO\n\n` +
+      `Cause: no active Admin or direct manager receives escalations\n` +
+      `Not escalated: ${n} missed ${n === 1 ? "form" : "forms"}${nameList(input.sends.map(who), names)}\n\n` +
+      `Action: rerun setup step "Who receives escalations".`,
+  );
+}
+
 const RECOVERED: Record<AlertCondition, string> = {
   messages: "Messages are sending again.",
   sweep: "The clock-out check is working again.",
@@ -163,12 +180,17 @@ const RECOVERED: Record<AlertCondition, string> = {
   board: "The Reminder Task board setting works again.",
   webhook: "Clock-outs are arriving again.",
   allowance: "The API allowance is under 80% used again.",
+  recipients: "Escalations have someone to go to again.",
 };
+
+/** What an all clear calls the sends it lists, where they weren't skipped after a block. */
+const LISTED: Partial<Record<AlertCondition, string>> = { messages: "Not delivered:", recipients: "Not escalated:" };
 
 /**
  * ALL CLEAR: the condition recovered. It lists every send given up on since
  * the condition's last all clear, to follow up by hand: for `messages`, those
- * not delivered; after a block, those skipped as more than an hour late. An
+ * not delivered; for `recipients`, the Escalations with nobody to go to; after
+ * a block, those skipped as more than an hour late. An
  * unconfirmed send may have gone out, so the Action line says to check before
  * re-sending (#102).
  */
@@ -178,7 +200,7 @@ export function allClear(input: {
 }): string {
   const what = RECOVERED[input.recovered];
   if (input.sends.length === 0) return `ALL CLEAR\n\n${what}\n\nAction: none.`;
-  const label = input.recovered === "messages" ? "Not delivered:" : "Skipped (over an hour late):";
+  const label = LISTED[input.recovered] ?? "Skipped (over an hour late):";
   const anyUnconfirmed = input.sends.some((s) => s.outcome === "unconfirmed");
   const action = `Action: follow these up by hand if needed.${anyUnconfirmed ? " An unconfirmed one may have gone out: check before re-sending." : ""}`;
   return fit((names) => {

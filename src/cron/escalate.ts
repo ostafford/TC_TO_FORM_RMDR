@@ -5,7 +5,8 @@
  * is claimed on its own (`escalation:<shift>:<recipient>`): a failure retries
  * only the recipients still owed, after the next wait, and nobody gets it
  * twice. Once given up on, or with a recipient's claim stuck, the Escalation
- * is listed in a Failure Alert by the employee it's about.
+ * is listed in a Failure Alert by the employee it's about. One with no
+ * recipients at all is finished too, and listed in its own alert (#152).
  *
  * During Quiet Hours (#29), the Escalation is held, with no calls made, until
  * they end; then it goes out in the Escalation Summary (./summary.ts), which
@@ -29,7 +30,7 @@ export interface Prepared {
   giveUp: GiveUp;
   /** How its sends went, for {@link finish}. */
   tally: { failed: { status: number | null } | null; owed: number; busy: number; stuck: number };
-  missed: (outcome: Undelivered["outcome"], status: number | null) => Undelivered;
+  missed: (outcome: Undelivered["outcome"], status: number | null, alert?: Undelivered["alert"]) => Undelivered;
 }
 
 /** What one run reads once for every Shift in the Escalation Summary. */
@@ -96,8 +97,8 @@ export async function prepare(shift: ShiftRow, deps: DueStepDeps, reads: Reads =
   const { store, ct, settings, now } = deps;
   const log = deps.log ?? (() => {});
   let name = "";
-  const missed = (outcome: Undelivered["outcome"], status: number | null) =>
-    undelivered(shift, "escalation", { name, outcome, status }, deps);
+  const missed: Prepared["missed"] = (outcome, status, alert) =>
+    undelivered(shift, "escalation", { name, outcome, status, ...(alert ? { alert } : {}) }, deps);
   const giveUp: GiveUp = async (status) => {
     await store.markEscalated(shift.id, now, missed("failed", status));
     log({ evt: "send_given_up", shiftId: shift.id, kind: "escalation", outcome: "failed", status });
@@ -122,6 +123,7 @@ export async function prepare(shift: ShiftRow, deps: DueStepDeps, reads: Reads =
 
   const recipients = escalationRecipients({ users: users.data, employee, excludedAdminIds: settings.excludedAdminIds });
   if (recipients.length === 0) log({ evt: "escalation_no_recipients", shiftId: shift.id });
+  else await store.setState("escalation_had_recipient_at", now);
   return {
     shift,
     recipients,
@@ -193,6 +195,11 @@ export async function finish(p: Prepared, deps: DueStepDeps): Promise<StepResult
   // listed as failed, since that recipient surely didn't get it (#84).
   if (tally.failed) return retry(shift, deps, { step: "escalation", owed: tally.owed, status: tally.failed.status }, p.giveUp);
   if (tally.busy > 0) return skip(shift, deps);
+  if (p.recipients.length === 0) {
+    // Nobody to send it to, now or on a retry: the client is told instead (#152).
+    await deps.store.markEscalated(shift.id, deps.now, p.missed("skipped", null, "recipients"));
+    return "escalated";
+  }
   await deps.store.markEscalated(shift.id, deps.now, tally.stuck > 0 ? p.missed("unconfirmed", null) : null);
   if (tally.stuck > 0) {
     (deps.log ?? (() => {}))({ evt: "send_given_up", shiftId: shift.id, kind: "escalation", outcome: "unconfirmed", stuck: tally.stuck });

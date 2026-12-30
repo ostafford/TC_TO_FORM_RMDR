@@ -11,6 +11,7 @@ import {
   clockOutsNotArriving,
   failureCause,
   messagesNotSending,
+  noOneToEscalateTo,
   paused,
   settingGone,
   type MissedSend,
@@ -139,5 +140,34 @@ describe("the #34 alerts", () => {
         "- Escalation: Sam Patel, Tue 20 Oct\n\n" +
         "Action: follow these up by hand if needed.",
     );
+  });
+});
+
+describe("ALERT · NO ONE TO ESCALATE TO (#152)", () => {
+  const escalation = (name: string, userId = 501) => send(name, { userId, kind: "escalation", outcome: "skipped" });
+
+  it("reads as decided, naming who wasn't escalated, by id when the name isn't known", () => {
+    expect(noOneToEscalateTo({ sends: [escalation("Jordan Lee")] })).toBe(
+      "ALERT · NO ONE TO ESCALATE TO\n\n" +
+        "Cause: no active Admin or direct manager receives escalations\n" +
+        "Not escalated: 1 missed form (Jordan Lee)\n\n" +
+        'Action: rerun setup step "Who receives escalations".',
+    );
+    expect(noOneToEscalateTo({ sends: [escalation("Jordan Lee"), escalation("", 777)] })).toContain(
+      "\nNot escalated: 2 missed forms (Jordan Lee, User 777)\n",
+    );
+  });
+
+  it(`stays at or under ${MAX_MESSAGE} characters with many people, keeping the Action line and the count`, () => {
+    const text = noOneToEscalateTo({ sends: many(40) });
+    expect(text.length).toBeLessThanOrEqual(MAX_MESSAGE);
+    expect(text).toMatch(/Not escalated: 40 missed forms \(.+ and \d+ more\)\n\nAction: rerun setup step "Who receives escalations"\.$/);
+  });
+
+  it(`has an all clear at or under ${MAX_MESSAGE} characters with many people, keeping the Action line`, () => {
+    const text = allClear({ recovered: "recipients", sends: many(40) });
+    expect(text.length).toBeLessThanOrEqual(MAX_MESSAGE);
+    expect(text).toMatch(/^ALL CLEAR\n\nEscalations have someone to go to again\.\nNot escalated:\n- /);
+    expect(text).toMatch(/\n- and \d+ more\n\nAction: follow these up by hand if needed\.$/);
   });
 });

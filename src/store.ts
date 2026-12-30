@@ -146,7 +146,8 @@ export type { SendKind };
  * A send given up on (#33): it kept failing for about an hour (`failed`), or
  * its claim was stuck (`unconfirmed`: its run died mid-send or it got no
  * answer, so it may have gone out), or it was more than an hour overdue when
- * a block lifted (`skipped`, #34).
+ * a block lifted (`skipped`, #34), or it was an Escalation with no recipients
+ * (`skipped` too, #152).
  */
 export interface Undelivered {
   /** `<kind>:<shiftId>`: one per send and Shift. */
@@ -159,7 +160,7 @@ export interface Undelivered {
   shiftStart: number;
   shiftTz: string;
   outcome: "failed" | "unconfirmed" | "skipped";
-  /** The condition whose all clear lists it: `messages`, or the block it was skipped after. */
+  /** The condition whose all clear lists it: `messages`, `recipients`, or the block it was skipped after. */
   alert: AlertCondition;
   /** The last failure's HTTP status; `null` for a timeout, a stuck claim or a skip. */
   status: number | null;
@@ -186,8 +187,9 @@ export type { AlertCondition };
 /**
  * Small values the Worker keeps (worker_state): the sweep's (#32), when its
  * reads started failing and the last failure's status (#33), the daily
- * allowance left (#34), the Compliance Form last seen (#30), and when the
- * cleanup is next due (#145).
+ * allowance left (#34), the Compliance Form last seen (#30), when the
+ * cleanup is next due (#145), and when an Escalation last had a recipient
+ * (#152).
  */
 export type StateKey =
   | "clocks_listed_at"
@@ -196,7 +198,8 @@ export type StateKey =
   | "read_failing_status"
   | "day_remaining"
   | "compliance_form_id"
-  | "cleanup_due_at";
+  | "cleanup_due_at"
+  | "escalation_had_recipient_at";
 
 /** What the lost-webhook alert reads (#34). */
 export interface WebhookHealth {
