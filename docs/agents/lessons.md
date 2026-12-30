@@ -3,26 +3,60 @@
 Mistakes earlier runs made in this repo, so the next one doesn't repeat them.
 `CLAUDE.md` and the issue you're working on always win over a lesson.
 
-## Adding one
+## Reading them
 
-Add a line in the same pull request as the work, when:
+Before you plan a change, pick the tags it touches and read those lines, with
+your own tags in place of these two:
 
-- the same check failed more than once,
-- a review found a real bug, or
-- a wrong assumption cost a retry.
+```sh
+grep -E '^- .*\[(timing|database)\]' docs/agents/lessons.md
+```
 
-One line each, newest first: the date, what to do next time, why, and the issue
-number. If a lesson is already here, sharpen that line instead of adding
-another. Delete one that no longer holds. Keep keys, names and other personal
-details out: this repo is public.
+The tags. Use only these:
 
-If a test, type or lint rule could catch the mistake, add that instead.
+- `timing`: events out of order, retries, schedules, two things at once.
+- `database`: queries, writes and migrations.
+- `integrations`: how an outside service or its fake behaves.
+- `security`: who may call, keys, and input from outside.
+- `testing`: how tests are written, run or trusted.
+- `tooling`: git, GitHub, installing and building.
 
-## Lessons
+A new tag needs its own line above. In another repo, swap in the tags that fit.
 
-- **2026-12-30:** After guarding against two events arriving in one order, check the opposite order too. A late edit after a delete was fixed first, and a late delete after an edit still removed the Shift (#151, then #155).
-- **2026-12-30:** Before reporting that something wasn't sent, check what an earlier try already sent. A retry with nobody left to message looked the same as having nobody to message at all (#152).
-- **2026-12-30:** Put a check that guards a write inside the write's own SQL, or save what it depends on first. A delivery handled at the same moment slipped in between the lookup and the delete. `beforeDelete` in `test/worker/harness.ts` sets this up in a test (#151).
-- **2026-12-30:** When a problem pauses some work, test that closing and deleting still happen meanwhile. Pausing Reminder Tasks while the form was gone also left ticked ones open (#150).
-- **2026-12-30:** A query with `deleted_at IS NULL` skips Shifts that may be restored later. Ask what they'll have missed by then. Restored Shifts never learned about a switched form (#150, then #156).
-- **2026-12-30:** Check how the fake Connecteam answers an error against `docs/research/fake-vs-reality.md` before trusting a passing test. The fake sent an empty list where the real one sends a 404, which hid the bug (#150).
+## After a mistake
+
+A mistake counts when the same check failed more than once, a review found a real
+bug, or a wrong assumption cost a retry. Read the whole list, then do one of
+these in the same pull request as the work:
+
+- **It isn't here yet:** add one line at the top of the list, in the shape the
+  others have: one or two tags, what to do next time, why, the issue and the date.
+- **It's here already, so this is a repeat:** write a test, type or lint rule
+  that fails on that mistake, using tools the repo already has. See it fail on the
+  mistake, then delete the lesson: the check remembers it from now on.
+- **It's a repeat no check can catch:** sharpen the line and add this issue's
+  number.
+
+Say in the pull request which one you did. Keep keys, names and other personal
+details out of this file.
+
+## Keeping it short
+
+When your line takes the list past 20, tidy it in the same pull request, in a
+commit of its own:
+
+1. Merge lessons that say the same thing.
+2. Delete those that no longer hold, or that a check already catches.
+3. If more than 15 are left, delete the least useful until 15 are.
+
+List every line you merged or deleted in the pull request, so Okky can bring one
+back. To count them: `grep -c '^- \[' docs/agents/lessons.md`.
+
+## The list
+
+- [timing] After guarding against two events arriving in one order, check the opposite order too. A late edit after a delete was fixed first, and a late delete after an edit still removed the Shift. (#151, #155, 2026-12-30)
+- [timing] Before reporting that something wasn't sent, check what an earlier try already sent. A retry with nobody left to message looked the same as having nobody to message at all. (#152, 2026-12-30)
+- [timing] [database] Put a check that guards a write inside the write's own SQL, or save what it depends on first. A delivery handled at the same moment slipped in between the lookup and the delete. `beforeDelete` in `test/worker/harness.ts` sets this up in a test. (#151, 2026-12-30)
+- [timing] When a problem pauses some work, test that closing and deleting still happen meanwhile. Pausing Reminder Tasks while the form was gone also left ticked ones open. (#150, 2026-12-30)
+- [database] A query with `deleted_at IS NULL` skips Shifts that may be restored later. Ask what they'll have missed by then. Restored Shifts never learned about a switched form. (#150, #156, 2026-12-30)
+- [testing] [integrations] Check how the fake Connecteam answers an error against `docs/research/fake-vs-reality.md` before trusting a passing test. The fake sent an empty list where the real one sends a 404, which hid the bug. (#150, 2026-12-30)

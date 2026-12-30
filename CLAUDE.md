@@ -43,8 +43,9 @@ working on is stuck.
 
 ### Lessons
 
-Read `docs/agents/lessons.md` before you plan a change: mistakes earlier runs
-made here. It also says when to add one, in the same pull request as the work.
+Before you plan a change, read the lessons in `docs/agents/lessons.md` whose tags
+fit it: mistakes earlier runs made here. After a mistake, that file says when to
+add a lesson, when a repeat becomes a test instead, and when to tidy the list.
 
 ### Who does what
 
@@ -91,7 +92,8 @@ permission for every step in it. Whatever a skill says:
 - **An issue that isn't ready to build:** `triage`.
 - **A plan to split up:** `to-spec`, then `to-tickets`. If the way there isn't
   clear yet, `wayfinder`.
-- **The same mistake twice, or a run that went badly:** `retro`, then a lesson.
+- **The same mistake twice, or a run that went badly:** `retro`, then "After a
+  mistake" in `docs/agents/lessons.md`.
 - **The code has become hard to change:** `improve-codebase-architecture`.
 - **Editing this file, a lesson or a skill:** `writing-for-agents`.
 - **Steps only a person can do:** `wizard`.
