@@ -308,8 +308,10 @@ export class WorkList {
    *   geofence approval deletes and recreates the record), and maps back to it.
    *   So does an unknown id starting inside a Shift already checked, or too late to be: a break an
    *   Admin added later split the record, and nothing announces the break
-   *   itself (tested live 2026-10-21, #23). So does one that takes the place
-   *   of a deleted segment ({@link #takeDeletedPlace}, #164).
+   *   itself (tested live 2026-10-21, #23). So does one mostly within such a
+   *   Shift: its replacement, sent before the old record's delete (#167). So
+   *   does one that takes the place of a deleted segment
+   *   ({@link #takeDeletedPlace}, #164).
    * - A segment resuming from a manual break joins the Shift the break started
    *   from (ADR-0001), whichever arrives first.
    * - The segment's times are saved as sent, so an edit replaces them, unless
@@ -340,9 +342,12 @@ export class WorkList {
          UNION ALL
          SELECT id, 2 AS rank FROM shifts
          WHERE user_id = ?2 AND status NOT IN (${UNCHECKED}) AND start_at < ?3 AND ?3 < end_at
+         UNION ALL
+         SELECT id, 3 AS rank FROM shifts
+         WHERE user_id = ?2 AND status NOT IN (${UNCHECKED}) AND ${MOSTLY_WITHIN("?3", "?4", "shifts")}
          ORDER BY rank LIMIT 1`,
       )
-      .bind(a.id, w.userId, a.start.timestamp)
+      .bind(a.id, w.userId, a.start.timestamp, a.end?.timestamp ?? a.start.timestamp + 1)
       .first<{ id: string; rank: number }>();
     const endAt = a.end?.timestamp ?? null;
     const alreadyRecorded = known?.rank === 0;
@@ -534,30 +539,64 @@ export class WorkList {
         .bind(userId)
         .first<{ keep: string; fold: string }>();
       if (!pair) return;
-      await this.db.batch([
-        // Each checks again that it's foldable: a cron run may have claimed its Reminder since.
-        this.db.prepare(`UPDATE shift_segments SET shift_id = ?1 WHERE shift_id = ?2 AND ${FOLDABLE("?2")}`).bind(pair.keep, pair.fold),
-        this.db.prepare(`UPDATE deleted_segments SET shift_id = ?1 WHERE shift_id = ?2 AND ${FOLDABLE("?2")}`).bind(pair.keep, pair.fold),
-        // The folded Shift may carry what the kept one lacks: the Scheduled
-        // Shift's id (#24), when it was restored (#162), when the Shift was
-        // first known, that it wasn't too late to check (#169), or the first
-        // clock-in of a Shift already checked, so a form from then on counts (#166).
-        this.db
-          .prepare(
-            `UPDATE shifts SET
-               start_at = MIN(shifts.start_at, f.start_at),
-               created_at = MIN(shifts.created_at, f.created_at),
-               status = IIF(shifts.status = 'too_late' AND f.status IN (${UNCHECKED}), 'open', shifts.status),
-               scheduler_shift_id = COALESCE(shifts.scheduler_shift_id, f.scheduler_shift_id),
-               restored_at = MAX(COALESCE(shifts.restored_at, f.restored_at), COALESCE(f.restored_at, shifts.restored_at))
-             FROM (SELECT start_at, created_at, status, scheduler_shift_id, restored_at FROM shifts WHERE id = ?1 AND ${FOLDABLE("?1")}) AS f
-             WHERE shifts.id = ?2`,
-          )
-          .bind(pair.fold, pair.keep),
-        this.db.prepare(`DELETE FROM shifts WHERE id = ?1 AND ${FOLDABLE("?1")}`).bind(pair.fold),
-        ...this.#refreshTimes(pair.keep, graceSeconds, now),
-      ]);
+      await this.#fold(pair, graceSeconds, now);
     }
+  }
+
+  /** Fold a {@link FOLDABLE} Shift into another of the user's: its segments move there, and its row goes. One atomic batch. */
+  async #fold(pair: { keep: string; fold: string }, graceSeconds: number, now: number): Promise<void> {
+    await this.db.batch([
+      // Each checks again that it's foldable: a cron run may have claimed its Reminder since.
+      this.db.prepare(`UPDATE shift_segments SET shift_id = ?1 WHERE shift_id = ?2 AND ${FOLDABLE("?2")}`).bind(pair.keep, pair.fold),
+      this.db.prepare(`UPDATE deleted_segments SET shift_id = ?1 WHERE shift_id = ?2 AND ${FOLDABLE("?2")}`).bind(pair.keep, pair.fold),
+      // The folded Shift may carry what the kept one lacks: the Scheduled
+      // Shift's id (#24), when it was restored (#162), when the Shift was
+      // first known, that it wasn't too late to check (#169), or the first
+      // clock-in of a Shift already checked, so a form from then on counts (#166).
+      this.db
+        .prepare(
+          `UPDATE shifts SET
+             start_at = MIN(shifts.start_at, f.start_at),
+             created_at = MIN(shifts.created_at, f.created_at),
+             status = IIF(shifts.status = 'too_late' AND f.status IN (${UNCHECKED}), 'open', shifts.status),
+             scheduler_shift_id = COALESCE(shifts.scheduler_shift_id, f.scheduler_shift_id),
+             restored_at = MAX(COALESCE(shifts.restored_at, f.restored_at), COALESCE(f.restored_at, shifts.restored_at))
+           FROM (SELECT start_at, created_at, status, scheduler_shift_id, restored_at FROM shifts WHERE id = ?1 AND ${FOLDABLE("?1")}) AS f
+           WHERE shifts.id = ?2`,
+        )
+        .bind(pair.fold, pair.keep),
+      this.db.prepare(`DELETE FROM shifts WHERE id = ?1 AND ${FOLDABLE("?1")}`).bind(pair.fold),
+      ...this.#refreshTimes(pair.keep, graceSeconds, now),
+    ]);
+  }
+
+  /**
+   * A Shift Segment is about to be deleted: if its replacement was recorded
+   * first, as a Shift of its own, fold that into the segment's Shift, so it
+   * gets no second check (#167). The replacement is the one overlapping the
+   * segment most, by at least half of itself (ADR-0001), unless a record
+   * already in the Shift took the place. A delete older than the segment's
+   * last delivery changes nothing (#155).
+   *
+   * Before the delete, so the Shift is never left empty in between, and
+   * Connecteam's retry of a delete that failed here finds the segment again.
+   */
+  async #foldReplacement(d: RecordDelete, graceSeconds: number, now: number): Promise<void> {
+    const within = MOSTLY_WITHIN("o.start_at", "COALESCE(o.end_at, o.start_at + 1)", "gone");
+    const pair = await this.db
+      .prepare(
+        `SELECT gone.shift_id AS keep, o.shift_id AS fold
+         FROM (SELECT * FROM shift_segments WHERE time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")}) AS gone
+         JOIN shifts s ON s.id = gone.shift_id
+         JOIN shifts other ON other.user_id = s.user_id AND other.id != s.id
+         JOIN shift_segments o ON o.shift_id = other.id
+         WHERE ${within} AND ${FOLDABLE("other.id")}
+           AND NOT EXISTS (SELECT 1 FROM shift_segments o WHERE o.shift_id = gone.shift_id AND o.time_activity_id != ?1 AND ${within})
+         ORDER BY ${OVERLAP("o.start_at", "COALESCE(o.end_at, o.start_at + 1)", "gone")} DESC LIMIT 1`,
+      )
+      .bind(d.timeActivityId, d.eventAt)
+      .first<{ keep: string; fold: string }>();
+    if (pair) await this.#fold(pair, graceSeconds, now);
   }
 
   /**
@@ -627,11 +666,13 @@ export class WorkList {
    *
    * A finished segment's times are kept, to recognise it if it's restored as
    * another record (#164). If that record is in the Shift already, having
-   * arrived first, the segment's place is taken.
+   * arrived first, the segment's place is taken. If it became a Shift of its
+   * own, it's folded in first ({@link #foldReplacement}, #167).
    */
   async deleteSegment(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     const now = opts.now;
     await this.#rememberDelete(d);
+    await this.#foldReplacement(d, opts.gracePeriodMinutes * 60, now);
     const known = await this.db
       .prepare("SELECT shift_id FROM shift_segments WHERE time_activity_id = ?")
       .bind(d.timeActivityId)
