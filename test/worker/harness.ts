@@ -13,7 +13,7 @@ export const ALERTS_CHANNEL = "alerts-1";
 
 export async function resetDb(): Promise<void> {
   await env.DB.batch(
-    ["send_claims", "reminder_tasks", "shift_segments", "shifts", "manual_breaks", "deleted_records", "webhook_deliveries", "sweep_clocks", "worker_state", "sweep_finds", "undelivered", "failure_alerts", "blocks"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    ["send_claims", "reminder_tasks", "shift_segments", "deleted_segments", "shifts", "manual_breaks", "deleted_records", "webhook_deliveries", "sweep_clocks", "worker_state", "sweep_finds", "undelivered", "failure_alerts", "blocks"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
   );
 }
 

@@ -290,7 +290,8 @@ export class WorkList {
    *   geofence approval deletes and recreates the record), and maps back to it.
    *   So does an unknown id starting inside a Shift already checked: a break an
    *   Admin added later split the record, and nothing announces the break
-   *   itself (tested live 2026-10-21, #23).
+   *   itself (tested live 2026-10-21, #23). So does one that takes the place
+   *   of a deleted segment ({@link #deletedSegmentLike}, #164).
    * - A segment resuming from a manual break joins the Shift the break started
    *   from (ADR-0001), whichever arrives first.
    * - The segment's times are saved as sent, so an edit replaces them, unless
@@ -323,9 +324,10 @@ export class WorkList {
          ORDER BY rank LIMIT 1`,
       )
       .bind(a.id, w.userId, a.start.timestamp)
-      .first<{ id: string }>();
-    const shiftId = known?.id ?? a.id;
+      .first<{ id: string; rank: number }>();
     const endAt = a.end?.timestamp ?? null;
+    const replaced = known?.rank === 0 ? null : await this.#deletedSegmentLike(w.userId, a.id, a.start.timestamp, endAt);
+    const shiftId = known?.id ?? replaced?.shiftId ?? a.id;
     const graceSeconds = opts.gracePeriodMinutes * 60;
     const eventAt = w.eventAt ?? null;
 
@@ -373,9 +375,44 @@ export class WorkList {
            WHERE ${NOT_OLDER("shift_segments")}`,
         )
         .bind(a.id, shiftId, a.start.timestamp, endAt, eventAt),
+      // Its place is taken, so a later record isn't matched to it too (#164).
+      ...(replaced?.shiftId === shiftId
+        ? [
+            this.db
+              .prepare(`DELETE FROM deleted_segments WHERE time_activity_id = ?1 AND ${NOT_DELETED_SINCE("?2", "?3")}`)
+              .bind(replaced.id, a.id, eventAt),
+          ]
+        : []),
       ...this.#refreshTimes(shiftId, graceSeconds),
     ]);
     await this.#joinAcrossBreaks(w.userId, graceSeconds);
+  }
+
+  /**
+   * The user's deleted Shift Segment that a new record stands in for (#164), or
+   * `null`: the same id, or else the one it overlaps most, by at least half of
+   * the shorter of the two. Less than that is more likely another Shift whose
+   * times run over slightly. A record with no end counts by its clock-in alone.
+   */
+  async #deletedSegmentLike(
+    userId: number,
+    id: string,
+    startAt: number,
+    endAt: number | null,
+  ): Promise<{ id: string; shiftId: string } | null> {
+    const r = await this.db
+      .prepare(
+        `SELECT id, shift_id FROM (
+           SELECT d.time_activity_id AS id, d.shift_id, MIN(d.end_at, ?4) - MAX(d.start_at, ?3) AS overlap,
+             MIN(d.end_at - d.start_at, ?4 - ?3) AS shorter
+           FROM deleted_segments d JOIN shifts s ON s.id = d.shift_id
+           WHERE s.user_id = ?1)
+         WHERE id = ?2 OR (overlap > 0 AND overlap * 2 >= shorter)
+         ORDER BY id = ?2 DESC, overlap DESC LIMIT 1`,
+      )
+      .bind(userId, id, startAt, endAt ?? startAt + 1)
+      .first<{ id: string; shift_id: string }>();
+    return r && { id: r.id, shiftId: r.shift_id };
   }
 
   /**
@@ -483,6 +520,7 @@ export class WorkList {
       if (!pair) return;
       await this.db.batch([
         this.db.prepare("UPDATE shift_segments SET shift_id = ? WHERE shift_id = ?").bind(pair.keep, pair.fold),
+        this.db.prepare("UPDATE deleted_segments SET shift_id = ? WHERE shift_id = ?").bind(pair.keep, pair.fold),
         // The folded Shift may carry what the kept one lacks: the Scheduled
         // Shift's id (#24), or when it was restored (#162).
         this.db
@@ -561,6 +599,9 @@ export class WorkList {
    * changes no Shift, but its delete is remembered (#151). A delete older than
    * the segment's last delivery changes no Shift either (#155): the statement that
    * removes it checks this itself, so an edit landing meanwhile is kept.
+   *
+   * A finished segment's times are kept, to recognise it if it's restored as
+   * another record (#164).
    */
   async deleteSegment(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     const now = opts.now;
@@ -571,6 +612,13 @@ export class WorkList {
       .first<{ shift_id: string }>();
     if (!known) return;
     await this.db.batch([
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO deleted_segments (time_activity_id, shift_id, start_at, end_at)
+           SELECT time_activity_id, shift_id, start_at, end_at FROM shift_segments
+           WHERE time_activity_id = ?1 AND end_at IS NOT NULL AND ${NOT_EDITED_SINCE("?2")}`,
+        )
+        .bind(d.timeActivityId, d.eventAt),
       this.db
         .prepare(`DELETE FROM shift_segments WHERE time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")}`)
         .bind(d.timeActivityId, d.eventAt),
@@ -1365,7 +1413,7 @@ export class WorkList {
    * Delete finished records from `cutoff` or before (#145), up to `limit`
    * Shifts and `limit` of each other record. Safe to repeat and to overlap.
    *
-   * - A Shift goes with its segments, send claims and Reminder Task. It's
+   * - A Shift goes with its segments, deleted or not, send claims and Reminder Task. It's
    *   finished once submitted, escalated or too late, and not still clocked in
    *   or on a break, or once deleted; and with no Reminder Task still to close.
    * - It's aged by when it ended: the later of its end and its last
@@ -1401,7 +1449,7 @@ export class WorkList {
       this.db.prepare(`DELETE FROM ${table} WHERE shift_id IN (SELECT id FROM shifts WHERE status = 'removing')`);
     const deleteOld = (table: string, key: string, where: string) =>
       this.db.prepare(`DELETE FROM ${table} WHERE ${key} IN (SELECT ${key} FROM ${table} WHERE ${where} LIMIT ?2)`).bind(cutoff, limit);
-    const [deliveries, breaks, deletes, finds, undelivered, , , , , shifts] = await this.db.batch([
+    const [deliveries, breaks, deletes, finds, undelivered, , , , , , shifts] = await this.db.batch([
       deleteOld(
         "webhook_deliveries",
         "dedupe_key",
@@ -1424,6 +1472,7 @@ export class WorkList {
       // The Shift last: its Reminder Task and segments refer to it.
       deleteWithShift("reminder_tasks"),
       deleteWithShift("shift_segments"),
+      deleteWithShift("deleted_segments"),
       this.db.prepare("DELETE FROM shifts WHERE status = 'removing'"),
     ]);
     return {

@@ -294,6 +294,126 @@ describe("a Shift restored after its Grace Period (#162)", () => {
   });
 });
 
+describe("a Shift restored as a record we don't know (#164)", () => {
+  const RESTORED = END + 3 * HOUR;
+  const submitted = (at: number) =>
+    h.ct.submit({ formSubmissionId: `s-${at}`, formId: FORM_ID, submittingUserId: JORDAN.userId, submissionTimestamp: at });
+  const remove = (id: string, at = END + MINUTE) => h.webhook(deletion({ userId: JORDAN.userId, id, at }));
+  const add = (id: string, times: { start: number; end: number }, at: number) => h.webhook(event("admin_add", { id, ...times }), { at });
+  const remindedOf = () => h.ct.dms.map((d) => d.text.match(/Shift: .*/)?.[0]);
+
+  describe.each([
+    ["later", START + 5 * MINUTE],
+    ["earlier", START - 5 * MINUTE],
+  ])("with its start corrected to %s", (_, start) => {
+    it("counts a form submitted while it was deleted", async () => {
+      await h.webhook(event("clock_out"));
+      await remove("ta-1");
+      submitted(END + 2 * HOUR);
+      await add("ta-2", { start, end: END }, RESTORED);
+      await h.tick(RESTORED + MINUTE);
+      await h.tick(RESTORED + 5 * HOUR);
+      expect(h.ct.dms).toEqual([]);
+    });
+
+    it("gets one Reminder when nothing was submitted", async () => {
+      await h.webhook(event("clock_out"));
+      await remove("ta-1");
+      await add("ta-2", { start, end: END }, RESTORED);
+      await h.tick(RESTORED + MINUTE);
+      await h.tick(RESTORED + 2 * MINUTE);
+      expect(h.ct.dms).toHaveLength(1);
+    });
+  });
+
+  it("under its old id with a corrected start, counts a form submitted while it was deleted", async () => {
+    await h.webhook(event("clock_out"));
+    await remove("ta-1");
+    submitted(END + 2 * HOUR);
+    await h.webhook({ ...event("admin_edit", { start: START + 5 * MINUTE }), eventTimestamp: RESTORED });
+    await h.tick(RESTORED + MINUTE);
+    expect(h.ct.dms).toEqual([]);
+  });
+
+  it("already reminded before it was deleted, isn't reminded again", async () => {
+    await h.webhook(event("clock_out"));
+    await h.tick(END + GRACE);
+    await remove("ta-1", END + HOUR);
+    await add("ta-2", { start: START - 5 * MINUTE, end: END }, RESTORED);
+    await h.tick(RESTORED + MINUTE);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
+  describe("in two parts around a manual break, with a cron run between them", () => {
+    const lunch = { start: START + 3 * HOUR, end: START + 4 * HOUR };
+    const parts = { am: { start: START, end: lunch.start }, pm: { start: lunch.end, end: END } };
+    type Part = keyof typeof parts;
+    const other = (p: Part): Part => (p === "am" ? "pm" : "am");
+
+    /** `recorded` is the part recorded first; the parts are joined once the break is known. */
+    async function restoreInParts(recorded: Part, deletedFirst: Part, restoredFirst: Part, submit: boolean) {
+      for (const p of [recorded, other(recorded)]) await h.webhook(event("clock_out", { id: `ta-${p}`, ...parts[p] }), { at: END });
+      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...lunch }), { at: END });
+      await remove(`ta-${deletedFirst}`);
+      await remove(`ta-${other(deletedFirst)}`, END + 2 * MINUTE);
+      if (submit) submitted(END + 2 * HOUR);
+      await add(`ta-${restoredFirst}-2`, parts[restoredFirst], RESTORED);
+      await h.tick(RESTORED + MINUTE);
+      await add(`ta-${other(restoredFirst)}-2`, parts[other(restoredFirst)], RESTORED + 2 * MINUTE);
+      await h.tick(RESTORED + 3 * MINUTE);
+    }
+
+    const orders = (["am", "pm"] as const).flatMap((recorded) =>
+      (["am", "pm"] as const).flatMap((deleted) => (["am", "pm"] as const).map((restored) => [recorded, deleted, restored] as const)),
+    );
+
+    it.each(orders)("counts the form: %s recorded, %s deleted and %s restored first", async (...order) => {
+      await restoreInParts(...order, true);
+      expect(h.ct.dms).toEqual([]);
+    });
+
+    it.each(orders)("sends one Reminder with no form: %s recorded, %s deleted and %s restored first", async (...order) => {
+      await restoreInParts(...order, false);
+      expect(h.ct.dms).toHaveLength(1);
+    });
+  });
+
+  describe("isn't mistaken for a different Shift the same day", () => {
+    it.each([
+      ["after it", { start: END + HOUR, end: END + 2 * HOUR }],
+      ["overlapping its end by a few minutes", { start: END - 5 * MINUTE, end: END + 2 * HOUR }],
+    ])("worked %s", async (_, times) => {
+      await h.webhook(event("clock_out"));
+      await remove("ta-1");
+      submitted(END + 30 * MINUTE + GRACE);
+      await add("ta-1b", { start: START, end: END }, RESTORED);
+      await add("ta-other", times, RESTORED);
+      await h.tick(RESTORED + MINUTE);
+      // One form, two Shifts: exactly one of them is still owed.
+      expect(h.ct.dms).toHaveLength(1);
+    });
+
+    it("still gets its own Reminder while the deleted one stays deleted", async () => {
+      await h.webhook(event("clock_out"));
+      await remove("ta-1");
+      await add("ta-other", { start: END - 5 * MINUTE, end: END + 2 * HOUR }, RESTORED);
+      await h.webhook(event("admin_add", { id: "ta-2" }), { at: RESTORED + 1 });
+      await h.tick(RESTORED + MINUTE);
+      expect(remindedOf().sort()).toEqual(["Shift: Tue 6 Oct, 4:57 pm – 7:02 pm", "Shift: Tue 6 Oct, 9:00 am – 5:02 pm"]);
+    });
+
+    it("when a record that ran on too long is replaced by two Shifts", async () => {
+      // Never clocked out of the first: one record covers both.
+      await h.webhook(event("clock_out", { end: END + 4 * HOUR }));
+      await remove("ta-1", END + 4 * HOUR + MINUTE);
+      await add("ta-first", { start: START, end: END }, END + 5 * HOUR);
+      await add("ta-second", { start: END + 2 * HOUR, end: END + 4 * HOUR }, END + 5 * HOUR);
+      await h.tick(END + 5 * HOUR + MINUTE);
+      expect(remindedOf().sort()).toEqual(["Shift: Tue 6 Oct, 7:02 pm – 9:02 pm", "Shift: Tue 6 Oct, 9:00 am – 5:02 pm"]);
+    });
+  });
+});
+
 describe("a deleted Shift", () => {
   it.each(["admin_delete", "admin_approved_delete_request", "auto_approved_delete_request"])(
     "%s cancels its pending steps",
