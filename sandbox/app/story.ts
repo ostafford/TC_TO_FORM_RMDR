@@ -6,7 +6,7 @@
 import type { SentDm } from "../../test/worker/fake-connecteam.js";
 import { timeActivity } from "../../test/worker/webhooks.js";
 import type { Sandbox } from "../shared/start.js";
-import { MIA, SETTINGS } from "./settings.js";
+import { ARRIVAL_HEADER, MESSAGES_PATH, MIA, SETTINGS } from "./settings.js";
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -17,8 +17,8 @@ const AHEAD = 10 * HOUR;
 const clock = new Intl.DateTimeFormat("en-US", { timeZone: SETTINGS.TIME_ZONE, hour: "numeric", minute: "2-digit" });
 
 /** Plays the story, saying each step. Throws if a message is missing, early, extra or to someone else. */
-export async function missedForm(sandbox: Sandbox, say: (line: string) => void): Promise<void> {
-  // Today, as a migration uses the real time.
+export async function playMissedForm(sandbox: Sandbox, say: (line: string) => void): Promise<void> {
+  // Today, as migration 0016 uses the real time.
   const today = Math.floor((Date.now() / 1000 + AHEAD) / DAY) * DAY - AHEAD;
   const start = today + 9 * HOUR;
   const end = today + 17 * HOUR;
@@ -35,18 +35,18 @@ export async function missedForm(sandbox: Sandbox, say: (line: string) => void):
       ...(eventType === "clock_out" ? { end } : {}),
       timezone: SETTINGS.TIME_ZONE,
     });
-    const headers = { "x-webhook-secret": SETTINGS.CT_WEBHOOK_SECRET, "x-sandbox-arrival": String(at) };
+    const headers = { "x-webhook-secret": SETTINGS.CT_WEBHOOK_SECRET, [ARRIVAL_HEADER]: String(at) };
     const { status } = await sandbox.fetch("/webhook", { method: "POST", headers, body: JSON.stringify(payload) });
     if (status !== 200) throw new Error(`The app answered ${status} to Mia's ${eventType}.`);
   }
 
   async function runCron(from: number, to: number) {
-    for (let at = from; at <= to; at += MINUTE) await sandbox.cron(new Date(at * 1000));
+    for (let at = from; at <= to; at += MINUTE) await sandbox.cron("* * * * *", new Date(at * 1000));
   }
 
   /** Every message so far, to anyone. */
   async function messages(): Promise<SentDm[]> {
-    const { dms, posts } = (await (await sandbox.fetch("/sandbox/messages")).json()) as { dms: SentDm[]; posts: { text: string }[] };
+    const { dms, posts } = (await (await sandbox.fetch(MESSAGES_PATH)).json()) as { dms: SentDm[]; posts: { text: string }[] };
     if (posts.length) throw new Error(`The app raised a Failure Alert:\n${posts[0]!.text}`);
     return dms;
   }

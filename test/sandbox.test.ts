@@ -45,9 +45,10 @@ const withChange = (path: string, from: string, to: string) =>
 
 const REAL_LOOKING = "CT_API_KEY='real-key-1'\nD1_DATABASE_ID='real-database-1'\nWHERE_TO_FIND='real-place-1'\n";
 
-describe.concurrent("npm run sandbox", { timeout: 60_000 }, () => {
-  it("plays Mia's missed form the same way twice, whatever a real .dev.vars says", async ({ expect }) => {
-    const [first, second] = await Promise.all([sandbox(), withFile(".dev.vars", REAL_LOOKING)]);
+describe("npm run sandbox", { timeout: 60_000 }, () => {
+  it("plays Mia's Missed Form the same way twice, whatever a real .dev.vars says", async () => {
+    const first = await sandbox();
+    const second = await withFile(".dev.vars", REAL_LOOKING);
     expect(first.status, first.output).toBe(0);
     expect(first.output).toMatch(/5:00 PM\s+Mia clocks out/);
     expect(first.output).toMatch(/5:29 PM\s+Mia has no messages/);
@@ -61,7 +62,7 @@ describe.concurrent("npm run sandbox", { timeout: 60_000 }, () => {
     expect(story(second.output)).toBe(story(first.output));
   });
 
-  it("stops before the story when a real setting would reach the app, naming it only", async ({ expect }) => {
+  it("stops before the story when a real setting would reach the app, naming it only", async () => {
     const { status, output } = await withFile("sandbox/app/.dev.vars", REAL_LOOKING);
     expect(status).not.toBe(0);
     expect(output).toContain("CT_API_KEY");
@@ -69,7 +70,7 @@ describe.concurrent("npm run sandbox", { timeout: 60_000 }, () => {
     expect(output).not.toContain("Mia");
   });
 
-  it("stops before the story on another database id", async ({ expect }) => {
+  it("stops before the story on another database id", async () => {
     const { status, output } = await withChange("sandbox/app/wrangler.jsonc", '"sandbox-only"', '"real-database-1"');
     expect(status).not.toBe(0);
     expect(output).toMatch(/\bDB\b/);
@@ -86,7 +87,7 @@ describe.concurrent("npm run sandbox", { timeout: 60_000 }, () => {
     expect(output).toContain(message);
   });
 
-  it("exits with an error when the app calls the real Connecteam", async ({ expect }) => {
+  it("exits with an error when the app calls the real Connecteam", async () => {
     const { status, output } = await withChange("sandbox/app/worker.ts", "fetchImpl: connecteam.fetch, ", "");
     expect(status).not.toBe(0);
     expect(output).toContain("api.connecteam.com");

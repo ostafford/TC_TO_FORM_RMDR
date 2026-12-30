@@ -3,7 +3,7 @@
  * its own settings reach the app, and nothing gets out. Each test starts a
  * tiny app of its own, never this one.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -60,6 +60,8 @@ describe("the settings lock", { timeout: 30_000 }, () => {
     ["another value for a setting it has", {}, { ".dev.vars": "GREETING='real-value-1'\n" }, "GREETING"],
     ["a setting in the config", { vars: { SURPRISE: "real-value-1" } }, {}, "SURPRISE"],
     ["a value built into the code", { define: { SURPRISE: '"real-value-1"' } }, {}, "SURPRISE"],
+    ["a build step of its own", { build: { command: "node -e 0 real-value-1" } }, {}, "build.command"],
+    ["a setting Wrangler can't read", { vars: "real-value-1" }, {}, "wrangler.json"],
     ["another database id", { d1_databases: [{ binding: "DATA", database_name: "d", database_id: "real-value-1" }] }, {}, "DATA"],
     ["another preview database id", { d1_databases: [{ binding: "DATA", database_name: "d", database_id: "local-only", preview_database_id: "real-value-1" }] }, {}, "DATA"],
     ["a database it doesn't know", { d1_databases: [{ binding: "MORE", database_name: "d", database_id: "real-value-1" }] }, {}, "MORE"],
@@ -69,6 +71,21 @@ describe("the settings lock", { timeout: 30_000 }, () => {
     const message = await refusal(app(PLAIN_APP, config, files), { GREETING: "made-up" }, { DATA: "local-only" });
     expect(message).toContain(name);
     expect(message).not.toContain("real-value-1");
+  });
+});
+
+describe("the build", { timeout: 30_000 }, () => {
+  it("doesn't print the code when it fails, as that could hold a key", async () => {
+    const message = await refusal(app(`const KEY = "real-value-1" oops;`));
+    expect(message).toContain("didn't build");
+    expect(message).not.toContain("real-value-1");
+  });
+
+  it("doesn't build in this machine's NODE_ENV", async () => {
+    vi.stubEnv("NODE_ENV", "real-value-1");
+    cleanUps.push(() => vi.unstubAllEnvs());
+    const sandbox = await start(app(`export default { fetch: () => new Response(process.env.NODE_ENV) };`));
+    expect(await (await sandbox.fetch("/")).text()).toBe("production");
   });
 });
 
@@ -109,25 +126,38 @@ export default {
   },
 };`;
 
+/** A real server on this machine, counting who gets through to it. */
+async function realServer() {
+  const seen = { port: 0, connections: 0 };
+  const server: Server = createServer((_req, res) => void res.end("real"));
+  server.on("connection", () => seen.connections++);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  cleanUps.push(() => new Promise((r) => server.close(r)));
+  seen.port = (server.address() as AddressInfo).port;
+  return seen;
+}
+
 describe("the outside lock", { timeout: 30_000 }, () => {
   it("fails every call out, reaches nothing, and lists what was tried", async () => {
-    let connections = 0;
-    const real: Server = createServer((_req, res) => void res.end("real"));
-    real.on("connection", () => connections++);
-    await new Promise<void>((r) => real.listen(0, "127.0.0.1", r));
-    cleanUps.push(() => new Promise((r) => real.close(r)));
-    const { port } = real.address() as AddressInfo;
-
+    const real = await realServer();
     const sandbox = await start(app(WAYS_OUT_APP));
     const tried: Record<string, string> = {};
     for (const way of ["fetch", "node:http", "socket", "computed import", "node:net", "getBuiltinModule", "connecteam"]) {
       const before = sandbox.blocked.length;
-      tried[way] = await (await sandbox.fetch(`/?way=${encodeURIComponent(way)}&port=${port}`)).text();
+      tried[way] = await (await sandbox.fetch(`/?way=${encodeURIComponent(way)}&port=${real.port}`)).text();
       expect(sandbox.blocked.length, way).toBeGreaterThan(before);
     }
     expect(new Set(Object.values(tried)), JSON.stringify(tried)).toEqual(new Set(["failed"]));
-    expect(connections).toBe(0);
+    expect(real.connections).toBe(0);
     expect(sandbox.blocked).toContain("api.connecteam.com");
+  });
+
+  it("doesn't follow a redirect the app answers with", async () => {
+    const real = await realServer();
+    const sandbox = await start(app(`export default { fetch: () => Response.redirect("http://127.0.0.1:${real.port}/", 307) };`));
+    const { status } = await sandbox.fetch("/", { method: "POST", headers: { "x-key": "made-up" }, body: "{}" });
+    expect(status).toBe(307);
+    expect(real.connections).toBe(0);
   });
 });
 

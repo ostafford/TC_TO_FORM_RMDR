@@ -5,7 +5,7 @@
 import type { Env } from "../../src/env.js";
 import { createWorker } from "../../src/index.js";
 import { FakeConnecteam } from "../../test/worker/fake-connecteam.js";
-import { MIA, SETTINGS } from "./settings.js";
+import { ARRIVAL_HEADER, MESSAGES_PATH, MIA, SETTINGS } from "./settings.js";
 
 const connecteam = new FakeConnecteam({ apiKey: SETTINGS.CT_API_KEY })
   .addUser(MIA)
@@ -18,10 +18,11 @@ export default {
   ...app,
   async fetch(request, env, ctx) {
     // For the story: every message the pretend Connecteam was asked to send.
-    if (new URL(request.url).pathname === "/sandbox/messages") {
+    if (new URL(request.url).pathname === MESSAGES_PATH) {
       return Response.json({ dms: connecteam.dms, posts: connecteam.posts });
     }
-    arrival = Number(request.headers.get("x-sandbox-arrival"));
+    arrival = Number(request.headers.get(ARRIVAL_HEADER));
+    if (!arrival) throw new Error(`No ${ARRIVAL_HEADER} header.`);
     return app.fetch!(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

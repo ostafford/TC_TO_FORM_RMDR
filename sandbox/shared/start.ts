@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { unstable_getMiniflareWorkerOptions } from "wrangler";
+import { unstable_getMiniflareWorkerOptions, unstable_readConfig } from "wrangler";
 import { OUTSIDE_LOCK, outsideLock } from "./outside-lock.js";
 import { strangers, type OwnSettings } from "./settings-lock.js";
 
@@ -21,10 +21,9 @@ export interface SandboxOptions extends OwnSettings {
 }
 
 export interface Sandbox {
-  /** Send the app a request, by path. */
   fetch(path: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; text(): Promise<string>; json(): Promise<unknown> }>;
-  /** Run the app's cron as if it fired at `time`. */
-  cron(time: Date): Promise<void>;
+  /** Run the app's scheduled handler as if `cron`, one of its cron expressions, fired at `time`. */
+  cron(cron: string, time: Date): Promise<void>;
   /** One of the app's databases, to set it up. */
   database(binding: string): ReturnType<Miniflare["getD1Database"]>;
   /** Where each blocked call was going, oldest first. */
@@ -40,8 +39,10 @@ const WRANGLER_KEEPS_QUIET = { WRANGLER_SEND_METRICS: "false", CLOUDFLARE_CF_FET
 export async function startSandbox({ configPath, settings, databases }: SandboxOptions): Promise<Sandbox> {
   Object.assign(process.env, WRANGLER_KEEPS_QUIET);
 
-  const found = unstable_getMiniflareWorkerOptions(configPath);
+  const { found, buildCommand } = read(configPath);
   const names = strangers(found, { settings, databases });
+  // It could write anything into the app's code.
+  if (buildCommand) names.push("build.command");
   if (names.length) {
     throw new Error(`These would reach the app and aren't the sandbox's own: ${names.join(", ")}. Look in ${dirname(configPath)} (its config, .dev.vars and .env).`);
   }
@@ -81,10 +82,12 @@ export async function startSandbox({ configPath, settings, databases }: SandboxO
   }
 
   return {
-    fetch: (path, init) => runtime.dispatchFetch(new URL(path, "http://sandbox.example"), init),
-    async cron(time) {
+    fetch: (path, init) => 
+      // This call is made from outside the lock, so following a redirect would get out.
+      runtime.dispatchFetch(new URL(path, "http://sandbox.example"), { ...init, redirect: "manual" }),
+    async cron(cron, time) {
       const worker = await runtime.getWorker();
-      const { outcome } = await worker.scheduled({ scheduledTime: time, cron: "* * * * *" });
+      const { outcome } = await worker.scheduled({ scheduledTime: time, cron });
       if (outcome !== "ok") throw new Error(`The app's cron failed: ${outcome}`);
     },
     database: (binding) => runtime.getD1Database(binding),
@@ -94,14 +97,29 @@ export async function startSandbox({ configPath, settings, databases }: SandboxO
   };
 }
 
+/** How to see what went wrong. The sandbox doesn't print it, as Wrangler can quote a setting's value or a line of code. */
+const seeWhy = (configPath: string) => `To see why: npx wrangler deploy --dry-run --config ${configPath}`;
+
+function read(configPath: string) {
+  try {
+    return {
+      found: unstable_getMiniflareWorkerOptions(configPath),
+      buildCommand: unstable_readConfig({ config: configPath }).build.command,
+    };
+  } catch {
+    throw new Error(`Wrangler couldn't read ${configPath}. ${seeWhy(configPath)}`);
+  }
+}
+
 /** The app as one file, built as a deploy builds it, but never deployed. */
 function build(configPath: string, main: string): string {
   const out = mkdtempSync(join(tmpdir(), "sandbox-build-"));
   try {
     const wrangler = join(dirname(createRequire(import.meta.url).resolve("wrangler/package.json")), "bin", "wrangler.js");
     const args = [wrangler, "deploy", "--dry-run", "--outdir", out, "--config", configPath];
-    const { status, stdout, stderr } = spawnSync(process.execPath, args, { encoding: "utf8" });
-    if (status !== 0) throw new Error(`The app didn't build:\n${stdout}${stderr}`);
+    // Wrangler writes NODE_ENV into the code, so this machine's own would reach the app.
+    const { status } = spawnSync(process.execPath, args, { env: { ...process.env, NODE_ENV: "production" } });
+    if (status !== 0) throw new Error(`The app didn't build. ${seeWhy(configPath)}`);
     return readFileSync(join(out, basename(main).replace(/\.\w+$/, ".js")), "utf8");
   } finally {
     rmSync(out, { recursive: true, force: true });

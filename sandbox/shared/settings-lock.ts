@@ -7,7 +7,6 @@ import type { Unstable_MiniflareWorkerOptions } from "wrangler";
 
 /** What the sandbox means its app to have. */
 export interface OwnSettings {
-  /** Each setting's name and made-up value. */
   settings: Record<string, string>;
   /** Each database binding and its made-up id. */
   databases: Record<string, string>;

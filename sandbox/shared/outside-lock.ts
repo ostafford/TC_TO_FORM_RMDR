@@ -2,6 +2,9 @@
  * The outside lock: a second Worker that the runtime sends every outgoing
  * connection of the app to. It answers none of them, so nothing gets out, raw
  * sockets included. Replacing the app's `fetch` would miss those.
+ *
+ * TLS sockets and UDP fail before they reach it, so `onBlocked` doesn't hear
+ * of them.
  */
 import type { V4WorkerOptions } from "miniflare";
 
