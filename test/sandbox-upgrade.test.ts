@@ -8,7 +8,7 @@ import { DATABASES, SETTINGS } from "../sandbox/app/settings.js";
 import { startSandbox } from "../sandbox/shared/start.js";
 import { replaceIn, runInCopy } from "./sandbox-copy.js";
 
-describe.concurrent("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
+describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
   it("goes live in the middle of the night, and everyone still gets the same messages", async () => {
     const { status, output } = await runInCopy("sandbox:upgrade", (copy) => {
       // Only the new app says these, so they tell the two apart.
