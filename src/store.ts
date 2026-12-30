@@ -98,6 +98,14 @@ const OVERLAP = (start: string, end: string, row: string) => `(MIN(${row}.end_at
 const MOSTLY_WITHIN = (start: string, end: string, row: string) =>
   `(${OVERLAP(start, end, row)} > 0 AND ${OVERLAP(start, end, row)} * 2 >= ${end} - ${start})`;
 
+/**
+ * Whether a Shift can be folded into another: it's not yet checked, and no
+ * Reminder is claimed, so none may have gone out. `id` is an SQL value.
+ */
+const FOLDABLE = (id: string) =>
+  `(EXISTS (SELECT 1 FROM shifts u WHERE u.id = ${id} AND u.status IN (${UNCHECKED}) AND u.credited_submission_id IS NULL AND u.deleted_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM send_claims WHERE claim_key = 'reminder:' || ${id}))`;
+
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
 const MAX_JOINS = 10;
 
@@ -498,41 +506,49 @@ export class WorkList {
    * Join Shifts across the user's manual breaks (ADR-0001): a Shift with a
    * segment starting exactly where a break ends belongs to the Shift with a
    * segment ending exactly where that break starts. Deliveries can arrive in
-   * any order, so this runs after every write. Only a Shift not yet checked is
-   * folded in; it has had no sends, so nothing hangs off its row.
+   * any order, so this runs after every write. Only a {@link FOLDABLE} Shift is
+   * folded, the later if both are: it has had no sends, so nothing hangs off
+   * its row.
    */
   async #joinAcrossBreaks(userId: number, graceSeconds: number): Promise<void> {
     for (let i = 0; i < MAX_JOINS; i++) {
       const pair = await this.db
         .prepare(
-          `SELECT before.shift_id AS keep, after.shift_id AS fold
-           FROM manual_breaks b
-           JOIN shift_segments before ON before.end_at = b.start_at
-           JOIN shifts kept ON kept.id = before.shift_id AND kept.user_id = b.user_id AND kept.deleted_at IS NULL
-           JOIN shift_segments after ON after.start_at = b.end_at
-           JOIN shifts folded ON folded.id = after.shift_id AND folded.user_id = b.user_id
-           WHERE b.user_id = ? AND folded.id != kept.id AND folded.status IN (${UNCHECKED})
-             AND folded.credited_submission_id IS NULL AND folded.deleted_at IS NULL
-           ORDER BY b.start_at LIMIT 1`,
+          `SELECT IIF(fold_later, earlier, later) AS keep, IIF(fold_later, later, earlier) AS fold
+           FROM (
+             SELECT earlier.id AS earlier, later.id AS later, later.status AS later_status, b.start_at AS break_at,
+                    ${FOLDABLE("later.id")} AS fold_later, ${FOLDABLE("earlier.id")} AS fold_earlier
+             FROM manual_breaks b
+             JOIN shift_segments before ON before.end_at = b.start_at
+             JOIN shifts earlier ON earlier.id = before.shift_id AND earlier.user_id = b.user_id AND earlier.deleted_at IS NULL
+             JOIN shift_segments after ON after.start_at = b.end_at
+             JOIN shifts later ON later.id = after.shift_id AND later.user_id = b.user_id AND later.deleted_at IS NULL
+             WHERE b.user_id = ? AND later.id != earlier.id
+           )
+           WHERE fold_later OR (fold_earlier AND later_status != 'too_late')
+           ORDER BY break_at LIMIT 1`,
         )
         .bind(userId)
         .first<{ keep: string; fold: string }>();
       if (!pair) return;
       await this.db.batch([
-        this.db.prepare("UPDATE shift_segments SET shift_id = ? WHERE shift_id = ?").bind(pair.keep, pair.fold),
-        this.db.prepare("UPDATE deleted_segments SET shift_id = ? WHERE shift_id = ?").bind(pair.keep, pair.fold),
+        // Each checks again that it's foldable: a cron run may have claimed its Reminder since.
+        this.db.prepare(`UPDATE shift_segments SET shift_id = ?1 WHERE shift_id = ?2 AND ${FOLDABLE("?2")}`).bind(pair.keep, pair.fold),
+        this.db.prepare(`UPDATE deleted_segments SET shift_id = ?1 WHERE shift_id = ?2 AND ${FOLDABLE("?2")}`).bind(pair.keep, pair.fold),
         // The folded Shift may carry what the kept one lacks: the Scheduled
-        // Shift's id (#24), or when it was restored (#162).
+        // Shift's id (#24), when it was restored (#162), or the first clock-in
+        // of a Shift already checked, so a form from then on counts (#166).
         this.db
           .prepare(
             `UPDATE shifts SET
+               start_at = MIN(shifts.start_at, f.start_at),
                scheduler_shift_id = COALESCE(shifts.scheduler_shift_id, f.scheduler_shift_id),
                restored_at = MAX(COALESCE(shifts.restored_at, f.restored_at), COALESCE(f.restored_at, shifts.restored_at))
-             FROM (SELECT scheduler_shift_id, restored_at FROM shifts WHERE id = ?1) AS f
+             FROM (SELECT start_at, scheduler_shift_id, restored_at FROM shifts WHERE id = ?1 AND ${FOLDABLE("?1")}) AS f
              WHERE shifts.id = ?2`,
           )
           .bind(pair.fold, pair.keep),
-        this.db.prepare("DELETE FROM shifts WHERE id = ?").bind(pair.fold),
+        this.db.prepare(`DELETE FROM shifts WHERE id = ?1 AND ${FOLDABLE("?1")}`).bind(pair.fold),
         ...this.#refreshTimes(pair.keep, graceSeconds),
       ]);
     }
@@ -830,11 +846,15 @@ export class WorkList {
 
   /**
    * Claim a send before it goes out. Returns `true` when this caller holds the
-   * claim; `false` when it is already claimed or done, so the send must not go.
+   * claim; `false` when it is already claimed or done, or the Shift was folded
+   * into another meanwhile (#166), so the send must not go.
    */
   async claimSend(claimKey: string, shiftId: string, now: number): Promise<boolean> {
     const r = await this.db
-      .prepare("INSERT OR IGNORE INTO send_claims (claim_key, shift_id, state, claimed_at) VALUES (?, ?, 'claimed', ?)")
+      .prepare(
+        `INSERT OR IGNORE INTO send_claims (claim_key, shift_id, state, claimed_at)
+         SELECT ?1, ?2, 'claimed', ?3 WHERE EXISTS (SELECT 1 FROM shifts WHERE id = ?2)`,
+      )
       .bind(claimKey, shiftId, now)
       .run();
     return r.meta.changes === 1;
