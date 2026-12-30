@@ -180,6 +180,32 @@ describe("a Shift that ends in a break with no resume", () => {
   });
 });
 
+describe("a break delivery older than the break's delete, arriving after it (#151)", () => {
+  const DELETED = LUNCH + 5 * MINUTE;
+  const deleteBreak = () =>
+    h.webhook({ ...deletion({ userId: user, id: "br-1", at: DELETED }), activityType: "manual_break" });
+  const lateClockIn = () =>
+    h.webhook(manualBreak({ eventType: "clock_in", userId: user, id: "br-1", start: LUNCH }), { at: DELETED + MINUTE });
+
+  it.each(["known", "never seen"])("doesn't put the Shift back on a break that was %s", async (what) => {
+    await segment("clock_out", "ta-1", START, LUNCH);
+    if (what === "known") await brk("admin_add", "br-1", LUNCH);
+    await deleteBreak();
+    expect((await lateClockIn()).status).toBe(200);
+    await h.tick(LUNCH + GRACE);
+    expect(checks().map((c) => c.query.submittingEndTime)).toEqual([String(LUNCH + GRACE)]);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
+  it("still counts when it's newer than the delete", async () => {
+    await segment("clock_out", "ta-1", START, LUNCH);
+    await deleteBreak();
+    await h.webhook({ ...manualBreak({ eventType: "admin_edit", userId: user, id: "br-1", start: LUNCH }), eventTimestamp: DELETED + MINUTE });
+    await h.tick(LUNCH + GRACE);
+    expect(h.ct.calls).toEqual([]);
+  });
+});
+
 describe("what isn't a break", () => {
   it("a later manual clock-in after a clock-out starts a new Shift", async () => {
     await segment("clock_out", "ta-1", START, LUNCH);

@@ -244,3 +244,73 @@ describe("a deleted Shift", () => {
     expect((await h.webhook(bare)).status).toBe(400);
   });
 });
+
+describe("a delivery older than its record's delete, arriving after it (#151)", () => {
+  const DELETED = END + 5 * MINUTE;
+  const deleted = (at = DELETED) => deletion({ userId: JORDAN.userId, id: "ta-1", at });
+
+  it("doesn't bring the Shift back: no check, no Reminder", async () => {
+    await h.webhook(clockIn());
+    await h.webhook(deleted());
+    expect((await h.webhook(event("clock_out"), { at: DELETED + MINUTE })).status).toBe(200);
+    await h.tick(END + GRACE);
+    await h.tick(END + 5 * HOUR);
+    expect(h.ct.calls).toEqual([]);
+  });
+
+  it("sends no Escalation and deletes the Reminder Task, when the Reminder had already gone out", async () => {
+    h = harness({ REMINDER_TASK_ENABLED: "true", TASK_BOARD_ID: "board-7" });
+    h.ct.addUser(JORDAN).addUser({ userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" });
+    h.ct.addForm(FORM_ID, "Daily Safety Checklist");
+    await h.webhook(event("clock_out"));
+    await h.tick(END + GRACE);
+    await h.tick(END + GRACE + MINUTE);
+    expect(h.ct.tasks.size).toBe(1);
+
+    // An edit made before the delete, whose first delivery failed.
+    await h.webhook(deleted(END + HOUR));
+    const edit = { ...event("admin_edit", { end: END + MINUTE }), eventTimestamp: END + HOUR - MINUTE };
+    await h.webhook(edit, { at: END + HOUR + MINUTE });
+    await h.tick(END + HOUR + 2 * MINUTE);
+    await h.tick(END + 5 * HOUR);
+    expect(h.ct.tasks.size).toBe(0);
+    expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+  });
+
+  it("doesn't record a Shift never seen before the delete", async () => {
+    await h.webhook(deleted());
+    await h.webhook(clockIn(), { at: DELETED + MINUTE });
+    await h.webhook(event("clock_out"), { at: DELETED + MINUTE });
+    await h.tick(END + GRACE);
+    await h.tick(END + 5 * HOUR);
+    expect(h.ct.calls).toEqual([]);
+  });
+
+  it("is ignored after two deletes that arrived newest first", async () => {
+    await h.webhook(deleted());
+    await h.webhook(deleted(END - MINUTE), { at: DELETED + MINUTE });
+    await h.webhook(event("clock_out"), { at: DELETED + 2 * MINUTE });
+    await h.tick(END + GRACE);
+    expect(h.ct.calls).toEqual([]);
+  });
+
+  it("still counts when it's newer than the delete", async () => {
+    await h.webhook(clockIn());
+    await h.webhook(deleted());
+    await h.webhook({ ...event("admin_edit"), eventTimestamp: DELETED + MINUTE });
+    await h.tick(END + GRACE);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
+  it("doesn't stop a geofence approval's new record mapping back to the Shift", async () => {
+    await h.webhook(clockIn());
+    await h.webhook(deleted());
+    await h.webhook(event("admin_approved_clock_out_outside_geo_fence_request", { id: "ta-2" }), { at: DELETED });
+    // The original's own late delivery changes nothing.
+    await h.webhook({ ...event("clock_out", { end: END + HOUR }), eventTimestamp: END }, { at: DELETED + MINUTE });
+    await h.tick(END + GRACE);
+    await h.tick(END + HOUR + GRACE);
+    expect(checks().map((c) => c.query.submittingEndTime)).toEqual([String(END + GRACE)]);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+});

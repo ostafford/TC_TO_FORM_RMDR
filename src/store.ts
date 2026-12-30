@@ -67,6 +67,14 @@ const UNCHECKED = "'open', 'grace'";
  */
 const NOT_OLDER = (table: string) => `excluded.event_at IS NULL OR ${table}.event_at IS NULL OR excluded.event_at >= ${table}.event_at`;
 
+/**
+ * A write's guard: its record wasn't deleted by a delivery newer than the
+ * write (#151). `id` and `eventAt` are the write's parameters. A sweep write,
+ * with no event time, passes.
+ */
+const NOT_DELETED_SINCE = (id: string, eventAt: string) =>
+  `NOT EXISTS (SELECT 1 FROM deleted_records WHERE time_activity_id = ${id} AND event_at > ${eventAt})`;
+
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
 const MAX_JOINS = 10;
 
@@ -219,6 +227,8 @@ export interface CleanupCounts {
   shifts: number;
   deliveries: number;
   breaks: number;
+  /** Remembered deletes (#151). */
+  deletes: number;
   finds: number;
   undelivered: number;
 }
@@ -267,6 +277,9 @@ export class WorkList {
    * - The segment's times are saved as sent, so an edit replaces them, unless
    *   the delivery is older than the last one applied (#83). A sweep write
    *   always applies.
+   * - A delivery older than its record's delete changes nothing (#151): a late
+   *   clock-out doesn't bring back a deleted Shift. Every statement that could
+   *   checks this itself, so a delete landing meanwhile is seen too.
    * - A Shift not yet checked (`open` or `grace`) takes its times from its
    *   segments and breaks, and once it has an end, its Grace Period is timed
    *   from that end. An edit before the check moves the Grace Period with it.
@@ -295,12 +308,13 @@ export class WorkList {
     const shiftId = known?.id ?? a.id;
     const endAt = a.end?.timestamp ?? null;
     const graceSeconds = opts.gracePeriodMinutes * 60;
+    const eventAt = w.eventAt ?? null;
 
     await this.db.batch([
       this.db
         .prepare(
           `INSERT INTO shifts (id, user_id, time_clock_id, start_at, start_tz, scheduler_shift_id, form_ids, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE ${NOT_DELETED_SINCE("?10", "?11")}
            ON CONFLICT (id) DO NOTHING`,
         )
         .bind(
@@ -313,22 +327,30 @@ export class WorkList {
           JSON.stringify(opts.formIds),
           opts.now - a.start.timestamp > RETENTION_SECONDS ? "too_late" : "open",
           opts.now,
+          a.id,
+          eventAt,
         ),
       // A saved record means the Shift exists again, if a delete got there first.
-      this.db.prepare("UPDATE shifts SET deleted_at = NULL WHERE id = ?").bind(shiftId),
+      this.db
+        .prepare(`UPDATE shifts SET deleted_at = NULL WHERE id = ?1 AND ${NOT_DELETED_SINCE("?2", "?3")}`)
+        .bind(shiftId, a.id, eventAt),
       // A later segment can carry the Scheduled Shift's id the first didn't (#24).
       this.db
-        .prepare("UPDATE shifts SET scheduler_shift_id = COALESCE(scheduler_shift_id, ?) WHERE id = ?")
-        .bind(a.schedulerShiftId ?? null, shiftId),
+        .prepare(
+          `UPDATE shifts SET scheduler_shift_id = COALESCE(scheduler_shift_id, ?4)
+           WHERE id = ?1 AND ${NOT_DELETED_SINCE("?2", "?3")}`,
+        )
+        .bind(shiftId, a.id, eventAt, a.schedulerShiftId ?? null),
       this.db
         .prepare(
-          `INSERT INTO shift_segments (time_activity_id, shift_id, start_at, end_at, event_at) VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO shift_segments (time_activity_id, shift_id, start_at, end_at, event_at)
+           SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${NOT_DELETED_SINCE("?1", "?5")}
            ON CONFLICT (time_activity_id) DO UPDATE SET
              start_at = excluded.start_at, end_at = COALESCE(excluded.end_at, shift_segments.end_at),
              event_at = COALESCE(excluded.event_at, shift_segments.event_at)
            WHERE ${NOT_OLDER("shift_segments")}`,
         )
-        .bind(a.id, shiftId, a.start.timestamp, endAt, w.eventAt ?? null),
+        .bind(a.id, shiftId, a.start.timestamp, endAt, eventAt),
       ...this.#refreshTimes(shiftId, graceSeconds),
     ]);
     await this.#joinAcrossBreaks(w.userId, graceSeconds);
@@ -338,8 +360,8 @@ export class WorkList {
    * Record a manual break (#23): started, ended, added or edited. The Shift
    * whose last segment ends exactly where it starts stays open while it's
    * open, and ends at its end if no segment resumes there (ADR-0001). A
-   * delivery older than the last one applied is ignored (#83). One atomic
-   * batch, and safe to repeat.
+   * delivery older than the last one applied (#83), or than the break's delete
+   * (#151), is ignored. One atomic batch, and safe to repeat.
    */
   async recordBreak(w: BreakWrite, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     const a = w.activity;
@@ -348,7 +370,8 @@ export class WorkList {
     await this.db.batch([
       this.db
         .prepare(
-          `INSERT INTO manual_breaks (time_activity_id, user_id, start_at, end_at, event_at) VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO manual_breaks (time_activity_id, user_id, start_at, end_at, event_at)
+           SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${NOT_DELETED_SINCE("?1", "?5")}
            ON CONFLICT (time_activity_id) DO UPDATE SET
              start_at = excluded.start_at, end_at = COALESCE(excluded.end_at, manual_breaks.end_at),
              event_at = COALESCE(excluded.event_at, manual_breaks.event_at)
@@ -362,10 +385,11 @@ export class WorkList {
 
   /**
    * A manual break was deleted: the Shift it started from no longer runs
-   * through it. A break never recorded changes nothing.
+   * through it. A break never recorded changes no Shift, but its delete is
+   * remembered (#151).
    */
   async deleteBreak(
-    d: { timeActivityId: string },
+    d: { timeActivityId: string; eventAt: number | null },
     opts: { gracePeriodMinutes: number; now: number },
   ): Promise<void> {
     const known = await this.db
@@ -374,9 +398,26 @@ export class WorkList {
       .first<{ user_id: number; start_at: number }>();
     const from = known ? await this.#shiftEndingAt(known.user_id, known.start_at) : null;
     await this.db.batch([
+      ...this.#rememberDelete(d),
       this.db.prepare("DELETE FROM manual_breaks WHERE time_activity_id = ?").bind(d.timeActivityId),
       ...(from ? this.#refreshTimes(from, opts.gracePeriodMinutes * 60) : []),
     ]);
+  }
+
+  /**
+   * Remember when a record was deleted, so an older delivery for it is ignored
+   * (#151). A delete with no `eventTimestamp` leaves nothing to compare with.
+   */
+  #rememberDelete(d: { timeActivityId: string; eventAt: number | null }): D1PreparedStatement[] {
+    if (d.eventAt === null) return [];
+    return [
+      this.db
+        .prepare(
+          `INSERT INTO deleted_records (time_activity_id, event_at) VALUES (?, ?)
+           ON CONFLICT (time_activity_id) DO UPDATE SET event_at = MAX(excluded.event_at, deleted_records.event_at)`,
+        )
+        .bind(d.timeActivityId, d.eventAt),
+    ];
   }
 
   /** The user's Shift with a segment ending exactly at `at`, or `null`. */
@@ -488,10 +529,10 @@ export class WorkList {
    * (a geofence approval's recreated record may be the only one closed). Once
    * a Shift has no segments left, its pending steps are cancelled: the cron
    * skips it while `deleted_at` is set. A segment that was never recorded
-   * changes nothing.
+   * changes no Shift, but its delete is remembered (#151).
    */
   async deleteSegment(
-    d: { timeActivityId: string },
+    d: { timeActivityId: string; eventAt: number | null },
     opts: { gracePeriodMinutes: number; now: number },
   ): Promise<void> {
     const now = opts.now;
@@ -499,8 +540,13 @@ export class WorkList {
       .prepare("SELECT shift_id FROM shift_segments WHERE time_activity_id = ?")
       .bind(d.timeActivityId)
       .first<{ shift_id: string }>();
-    if (!known) return;
+    const remember = this.#rememberDelete(d);
+    if (!known) {
+      if (remember.length > 0) await this.db.batch(remember);
+      return;
+    }
     await this.db.batch([
+      ...remember,
       this.db.prepare("DELETE FROM shift_segments WHERE time_activity_id = ?").bind(d.timeActivityId),
       ...this.#refreshTimes(known.shift_id, opts.gracePeriodMinutes * 60),
       this.db
@@ -1289,6 +1335,7 @@ export class WorkList {
    * - A manual break stays while its user has a Shift not yet done that began
    *   by `cutoff`, or while a Shift is still on it: the break may be what that
    *   Shift ends in. One never ended is aged by its start.
+   * - A remembered delete (#151) is aged by its event time.
    * - The last clock-out delivery stays, for {@link webhookHealth}.
    */
   async cleanUp(cutoff: number, limit: number): Promise<CleanupCounts> {
@@ -1314,7 +1361,7 @@ export class WorkList {
       this.db.prepare(`DELETE FROM ${table} WHERE shift_id IN (SELECT id FROM shifts WHERE status = 'removing')`);
     const deleteOld = (table: string, key: string, where: string) =>
       this.db.prepare(`DELETE FROM ${table} WHERE ${key} IN (SELECT ${key} FROM ${table} WHERE ${where} LIMIT ?2)`).bind(cutoff, limit);
-    const [deliveries, breaks, finds, undelivered, , , , , shifts] = await this.db.batch([
+    const [deliveries, breaks, deletes, finds, undelivered, , , , , shifts] = await this.db.batch([
       deleteOld(
         "webhook_deliveries",
         "dedupe_key",
@@ -1329,6 +1376,7 @@ export class WorkList {
                              WHERE status IN (${UNCHECKED}, 'reminded') AND deleted_at IS NULL AND start_at <= ?1)
          AND NOT (end_at IS NULL AND EXISTS (SELECT 1 FROM shift_segments ss WHERE ss.end_at = manual_breaks.start_at))`,
       ),
+      deleteOld("deleted_records", "time_activity_id", "event_at <= ?1"),
       deleteOld("sweep_finds", "time_activity_id", "found_at <= ?1"),
       deleteOld("undelivered", "send_key", "cleared_at <= ?1"),
       markFinishedShifts,
@@ -1342,6 +1390,7 @@ export class WorkList {
       shifts: shifts!.meta.changes,
       deliveries: deliveries!.meta.changes,
       breaks: breaks!.meta.changes,
+      deletes: deletes!.meta.changes,
       finds: finds!.meta.changes,
       undelivered: undelivered!.meta.changes,
     };
