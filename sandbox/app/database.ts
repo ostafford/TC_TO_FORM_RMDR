@@ -26,12 +26,12 @@ export async function migrateAndCompare(sandbox: Sandbox, migrations: Migration[
   const before = await readRecords(db);
   await migrate(sandbox, migrations);
   const after = await readRecords(db);
-  const problems = damage(before, after);
-  if (problems.length) throw new Error(`the new migrations damaged what the live app had saved:\n${problems.join("\n")}`);
-
   const width = Math.max(...[...after.keys()].map((table) => table.length));
-  return [...after].map(([table, { rows }]) => {
+  const counts = [...after].map(([table, { rows }]) => {
     const had = before.get(table)?.rows.length;
     return `${table.padEnd(width)}  ${had === undefined ? `new, ${rows.length} records` : `${had} records before, ${rows.length} after`}`;
   });
+  const problems = damage(before, after);
+  if (problems.length) throw new Error(["the new migrations damaged what the live app had saved:", ...problems, "", "Every table:", ...counts].join("\n"));
+  return counts;
 }

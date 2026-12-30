@@ -23,6 +23,8 @@ describe.concurrent("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     expect(output).toMatch(/\n +\| made_up +new, 0 records\n/);
     expect(output).toMatch(/10:00 PM +The live app carries on, on the changed database\n/);
     expect(output).toMatch(/10:05 PM +The new app takes over\n/);
+    // Webhooks reach both apps on the changed database.
+    expect(output).toMatch(/10:02 PM +Sam clocks in\n[^]*10:05 PM[^]*10:06 PM +Olive clocks in\n[^]*10:10 PM +Sam clocks out\n[^]*10:15 PM +Sam sends the Compliance Form\n/);
 
     // The live app's Reminders, and the new app's Escalation Summary.
     expect(output.match(/Hi \w+ 👋/g)).toHaveLength(3);
@@ -51,6 +53,7 @@ describe.concurrent("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     expect(status).not.toBe(0);
     expect(output).toMatch(/9:30 PM +Mia's Escalation is due/);
     expect(output).toContain("At 10:00 PM, the new migrations damaged what the live app had saved:\nshift_segments: 1 of its 4 records was lost or changed (4 before, 3 after).");
+    expect(output).toMatch(/\nshifts +4 records before, 4 after\n/);
     expect(output).not.toContain("carries on");
   });
 });

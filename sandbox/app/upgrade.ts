@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkOut } from "../shared/checkout.js";
 import type { Sandbox } from "../shared/start.js";
+import type { Does } from "./company.js";
 import { command, CONFIG } from "./command.js";
 import { migrate, migrateAndCompare, readMigrations } from "./database.js";
 import { LIVE_COMMIT } from "./live.js";
@@ -40,6 +41,19 @@ async function takeOver(sandbox: Sandbox, configPath: string): Promise<void> {
   if (status !== 200) throw new Error(`The new app's pretend Connecteam answered ${status} to what the old one held.`);
 }
 
+/**
+ * Webhooks after the migrations, as the company's own day ends before them: a
+ * Shift that spans the go-live, and one that starts after it. Neither brings a message.
+ */
+const AROUND_IT: Record<string, Does[]> = {
+  Sam: [
+    { at: "10:02 PM", does: "clocks in" },
+    { at: "10:10 PM", does: "clocks out" },
+    { at: "10:15 PM", does: "sends the Compliance Form" },
+  ],
+  Olive: [{ at: "10:06 PM", does: "clocks in" }],
+};
+
 await command(async (sandbox, say) => {
   const folder = mkdtempSync(join(tmpdir(), "sandbox-live-"));
   try {
@@ -51,15 +65,18 @@ await command(async (sandbox, say) => {
     await migrate(sandbox, ran);
     say(`The live app is ${LIVE_COMMIT.slice(0, 7)}, with ${ran.length} migrations.\n`);
 
-    await playCompany(sandbox, say, [
-      {
-        at: "10:00 PM",
-        what: waiting.length ? `The new migration${waiting.length > 1 ? "s run" : " runs"}: ${waiting.map((m) => m.name).join(", ")}` : "No new migration is waiting",
-        run: () => migrateAndCompare(sandbox, waiting),
-      },
-      { at: "10:00 PM", what: `The live app carries on, on the ${waiting.length ? "changed" : "same"} database` },
-      { at: "10:05 PM", what: "The new app takes over", run: () => takeOver(sandbox, CONFIG) },
-    ]);
+    await playCompany(sandbox, say, {
+      days: AROUND_IT,
+      steps: [
+        {
+          at: "10:00 PM",
+          what: waiting.length ? `The new migration${waiting.length > 1 ? "s run" : " runs"}: ${waiting.map((m) => m.name).join(", ")}` : "No new migration is waiting",
+          run: () => migrateAndCompare(sandbox, waiting),
+        },
+        { at: "10:00 PM", what: `The live app carries on, on the ${waiting.length ? "changed" : "same"} database` },
+        { at: "10:05 PM", what: "The new app takes over", run: () => takeOver(sandbox, CONFIG) },
+      ],
+    });
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

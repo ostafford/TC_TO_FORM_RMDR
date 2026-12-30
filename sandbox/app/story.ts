@@ -9,7 +9,7 @@ import { formSubmission, timeActivity } from "../../test/worker/webhooks.js";
 import { startClock } from "../shared/clock.js";
 import { play, type Expected, type Step } from "../shared/play.js";
 import type { Sandbox } from "../shared/start.js";
-import { COMPANY, person, type Gets, type Person } from "./company.js";
+import { COMPANY, person, type Does, type Gets, type Person } from "./company.js";
 import { CONNECTEAM_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
 
 const MINUTE = 60;
@@ -21,14 +21,19 @@ const AHEAD = 10 * HOUR;
 const wallClock = new Intl.DateTimeFormat("en-US", { timeZone: SETTINGS.TIME_ZONE, hour: "numeric", minute: "2-digit" });
 const show = (at: number) => wallClock.format(at * 1000);
 
-/** Something else that happens that day, at a time like the company's own. */
-export type Also = Omit<Step, "at"> & { at: string };
+/** What else happens that day, at times like the company's own. */
+export interface Extra {
+  steps: (Omit<Step, "at"> & { at: string })[];
+  /** More for some of the company to do, by first name. It mustn't change who gets what. */
+  days: Record<string, Does[]>;
+}
 
 /** Plays the whole company's day and night, saying each step. Throws if anyone's messages aren't as their entry says. */
-export async function playCompany(sandbox: Sandbox, say: (line: string) => void, also: Also[] = []): Promise<void> {
+export async function playCompany(sandbox: Sandbox, say: (line: string) => void, extra: Extra = { steps: [], days: {} }): Promise<void> {
   // The pretend Connecteam in ./worker.ts has these same people.
   const company = COMPANY;
   for (const { firstName } of company) person(firstName);
+  for (const firstName of Object.keys(extra.days)) person(firstName);
   // Today, as migration 0016 uses the real time.
   const today = Math.floor((Date.now() / 1000 + AHEAD) / DAY) * DAY - AHEAD;
   const at = (time: string) => {
@@ -46,10 +51,10 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
     if (status !== 200) throw new Error(`${who.firstName}: the app answered ${status} to the ${payload.eventType} webhook.`);
   }
 
-  const steps: Step[] = also.map((step) => ({ ...step, at: at(step.at) }));
+  const steps: Step[] = extra.steps.map((step) => ({ ...step, at: at(step.at) }));
   for (const who of company) {
     let clockedIn: number | undefined;
-    for (const did of who.day ?? []) {
+    for (const did of [...(who.day ?? []), ...(extra.days[who.firstName] ?? [])]) {
       const time = at(did.at);
       if ("note" in did) {
         steps.push({ at: time, what: did.note });
