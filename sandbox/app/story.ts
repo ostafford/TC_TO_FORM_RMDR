@@ -22,15 +22,15 @@ const wallClock = new Intl.DateTimeFormat("en-US", { timeZone: SETTINGS.TIME_ZON
 const show = (at: number) => wallClock.format(at * 1000);
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** "Thu 31 Dec", as every message should write the day. Not the app's own function, so a mistake there shows. */
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "June", "July", "Aug", "Sept", "Oct", "Nov", "Dec"];
+/** "Thu 31 Dec" or "Wed 9 June", as every message should write the day. Not the app's own function, so a mistake there shows. */
 function dayOf(midnight: number): string {
   const day = new Date((midnight + AHEAD) * 1000);
   return `${DAY_NAMES[day.getUTCDay()]} ${day.getUTCDate()} ${MONTH_NAMES[day.getUTCMonth()]}`;
 }
 
 const fullName = (firstName: string) => `${firstName} ${person(firstName).lastName}`;
-const scheduleId = (firstName: string) => `sandbox:${firstName}-scheduled-1`;
+const scheduledShiftId = (firstName: string) => `sandbox:${firstName}-scheduled-1`;
 
 /** What else happens that day, at times like the company's own. */
 export interface Extra {
@@ -73,27 +73,27 @@ type TimeClockDoes = Exclude<Extract<Does, { does: string }>["does"], `sends the
 /**
  * The time clock's webhooks for one person's day, in the order Connecteam sends
  * them (test/worker/manual-breaks.test.ts). Ask in the order things happen: it
- * remembers the record they're on.
+ * remembers the Shift Segment they're on.
  */
 function webhooksFor({ firstName, userId, scheduled }: Person) {
   const base = { userId, timezone: SETTINGS.TIME_ZONE };
-  let records = 0;
+  let segments = 0;
   let breaks = 0;
-  let shift: { id: string; start: number; end?: number } | undefined;
+  let segment: { id: string; start: number; end?: number } | undefined;
   let onBreak: { id: string; start: number } | undefined;
 
   const latest = () => {
-    if (!shift) throw new Error(`${firstName} has no Shift yet.`);
-    return shift;
+    if (!segment) throw new Error(`${firstName} has no Shift yet.`);
+    return segment;
   };
-  const tell = (eventType: string) => timeActivity({ ...base, ...latest(), eventType, ...(scheduled ? { schedulerShiftId: scheduleId(firstName) } : {}) });
-  const newRecord = (times: { start: number; end?: number }) => (shift = { ...times, id: `${firstName}-shift-${++records}` });
+  const tell = (eventType: string) => timeActivity({ ...base, ...latest(), eventType, ...(scheduled ? { schedulerShiftId: scheduledShiftId(firstName) } : {}) });
+  const newSegment = (times: { start: number; end?: number }) => (segment = { ...times, id: `${firstName}-shift-${++segments}` });
   const clockIn = (time: number) => {
-    newRecord({ start: time });
+    newSegment({ start: time });
     return tell("clock_in");
   };
   const clockOut = (time: number) => {
-    shift = { ...latest(), end: time };
+    segment = { ...latest(), end: time };
     return tell("clock_out");
   };
 
@@ -116,7 +116,7 @@ function webhooksFor({ firstName, userId, scheduled }: Person) {
         return [deletion({ userId, id: latest().id, at: time })];
       case "has the Shift added back by an Admin": {
         const { start, end } = latest();
-        newRecord({ start, ...(end === undefined ? {} : { end }) });
+        newSegment({ start, ...(end === undefined ? {} : { end }) });
         // Sent when the Admin adds it, not when the Shift ended.
         return [{ ...tell("admin_add"), eventTimestamp: time }];
       }
@@ -149,7 +149,7 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
 
   // One entry each, as `addScheduledShift` keeps them: under V1's key, with an id like V1's.
   const scheduledShifts: Held["scheduledShifts"] = company.flatMap(({ firstName, userId, scheduled }) =>
-    scheduled ? [[`1:${SCHEDULER_ID}:${scheduleId(firstName)}`, { id: scheduleId(firstName), startTime: at(scheduled.from), endTime: at(scheduled.to), assignedUserIds: [userId] }]] : [],
+    scheduled ? [[`1:${SCHEDULER_ID}:${scheduledShiftId(firstName)}`, { id: scheduledShiftId(firstName), startTime: at(scheduled.from), endTime: at(scheduled.to), assignedUserIds: [userId] }]] : [],
   );
   const { status } = await sandbox.fetch(CONNECTEAM_PATH, { method: "PUT", body: JSON.stringify({ scheduledShifts }) });
   if (status !== 200) throw new Error(`The pretend Connecteam answered ${status} to the Scheduled Shifts.`);

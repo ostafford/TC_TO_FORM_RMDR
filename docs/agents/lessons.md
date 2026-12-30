@@ -54,6 +54,7 @@ back. To count them: `grep -c '^- \[' docs/agents/lessons.md`.
 
 ## The list
 
+- [testing] When a check spells out a date itself, try it in every month, not only today's. `en-AU` writes "June", "July" and "Sept" in full or with four letters, so a list of three-letter months would have failed the sandbox every June, July and September. (#184, 2026-12-31)
 - [testing] [database] When a test changes something midway, send every kind of input after the change, not only before it. The go-live rehearsal ran the new migrations after the day's last webhook, so one that stopped every clock-in from being saved still passed. (#181, 2026-12-31)
 - [testing] When a checker walks a range, refuse whatever is asked for outside it, at both ends. The sandbox's story player refused a message expected before its clock's time, and passed one expected after its last minute without ever looking for it. (#179, 2026-12-30)
 - [security] [testing] After blocking a way out, try the others for real against a local server: raw sockets, redirects your own test client follows, and values the build writes into the code. Replacing `fetch` missed raw sockets, and the locked sandbox still followed a redirect from Node. (#175, 2026-12-30)

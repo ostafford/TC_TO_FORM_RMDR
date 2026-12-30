@@ -30,8 +30,8 @@ function liveApp(into: string) {
 }
 
 /**
- * Swap the app. The pretend Connecteam is inside it, so its messages and
- * submissions are carried over: the real one wouldn't forget. Reminder Tasks
+ * Swap the app. The pretend Connecteam is inside it, so its messages,
+ * submissions and Scheduled Shifts are carried over: the real one wouldn't forget. Reminder Tasks
  * aren't, as the sandbox has them off.
  */
 async function takeOver(sandbox: Sandbox, configPath: string): Promise<void> {
@@ -42,16 +42,35 @@ async function takeOver(sandbox: Sandbox, configPath: string): Promise<void> {
 }
 
 /**
- * Webhooks after the migrations, as the company's own day ends before them: a
- * Shift that spans the go-live, and one that starts after it. Neither brings a message.
+ * Webhooks after the migrations, as the company's own day ends before them. Each
+ * app gets every kind: Priya's Shift is deleted and added back on the live app,
+ * and Olive's on the new one. Sam's spans the go-live, with a break on each
+ * side. None brings a message.
  */
 const AROUND_IT: Record<string, Does[]> = {
+  Priya: [
+    { at: "10:01 PM", does: "clocks in" },
+    { at: "10:02 PM", does: "clocks out" },
+    { at: "10:03 PM", does: "has the Shift deleted by an Admin" },
+    { at: "10:04 PM", does: "has the Shift added back by an Admin" },
+    { at: "10:15 PM", does: "sends the Compliance Form" },
+  ],
   Sam: [
     { at: "10:02 PM", does: "clocks in" },
+    { at: "10:03 PM", does: "starts a break" },
+    { at: "10:04 PM", does: "ends the break" },
+    { at: "10:07 PM", does: "starts a break" },
+    { at: "10:08 PM", does: "ends the break" },
     { at: "10:10 PM", does: "clocks out" },
     { at: "10:15 PM", does: "sends the Compliance Form" },
   ],
-  Olive: [{ at: "10:06 PM", does: "clocks in" }],
+  Olive: [
+    { at: "10:06 PM", does: "clocks in" },
+    { at: "10:10 PM", does: "clocks out" },
+    { at: "10:11 PM", does: "has the Shift deleted by an Admin" },
+    { at: "10:12 PM", does: "has the Shift added back by an Admin" },
+    { at: "10:15 PM", does: "sends the Compliance Form" },
+  ],
 };
 
 await command(async (sandbox, say) => {

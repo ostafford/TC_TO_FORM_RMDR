@@ -29,6 +29,9 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     // Webhooks reach both apps on the changed database.
     expect(output).toMatch(/10:02 PM +Sam clocks in\n[^]*10:05 PM[^]*10:06 PM +Olive clocks in\n[^]*10:10 PM +Sam clocks out\n[^]*10:15 PM +Sam sends the Compliance Form\n/);
 
+    // So do breaks, deletes and Shifts added back.
+    expect(output).toMatch(/10:03 PM +Sam starts a break\n[^]*10:04 PM +Priya has the Shift added back by an Admin\n[^]*10:05 PM[^]*10:07 PM +Sam starts a break\n[^]*10:12 PM +Olive has the Shift added back by an Admin\n/);
+
     // The live app's Reminders, and the new app's Escalation Summary.
     expect(output.match(/Hi \w+ 👋/g)).toHaveLength(6);
     expect(output.match(/NEW APP/g)).toHaveLength(2);

@@ -30,7 +30,7 @@ export type Does =
   | { at: string; does: "clocks in" | "clocks out" | "sends the Compliance Form" }
   /** A manual break. Ending it clocks them in again, as a new record. */
   | { at: string; does: "starts a break" | "ends the break" }
-  /** Their latest record. Added back, it has the same times but is a new one. */
+  /** For a Shift with no break: only its latest record is deleted. Added back, it has the same times but is a new record. */
   | { at: string; does: "has the Shift deleted by an Admin" | "has the Shift added back by an Admin" }
   /** The pretend Connecteam has it, but the app is never told. */
   | { at: string; does: "sends the Compliance Form, but its webhook never arrives" }
