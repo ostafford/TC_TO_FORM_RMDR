@@ -434,6 +434,15 @@ describe("a Shift with a break, added by an Admin the next day (#169)", () => {
     expect(remindedOf()).toEqual(WHOLE);
   });
 
+  it("gets one Reminder when the morning comes over 24 hours after the Shift ended, the afternoon in time", async () => {
+    await add("break", ADDED);
+    await add("afternoon", ADDED);
+    await add("morning", nextDay(17, 1));
+    await h.tick(nextDay(17, 2));
+    await h.tick(nextDay(19));
+    expect(remindedOf()).toEqual(WHOLE);
+  });
+
   it.each(["ta-pm", "ta-pm2"])("gets one Reminder when its afternoon is deleted, then restored as %s", async (id) => {
     await add("break", ADDED);
     await add("morning", ADDED);
