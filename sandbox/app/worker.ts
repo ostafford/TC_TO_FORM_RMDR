@@ -7,9 +7,9 @@ import { createWorker } from "../../src/index.js";
 import { FakeConnecteam, type FakeSubmission } from "../../test/worker/fake-connecteam.js";
 import { ARRIVAL_HEADER } from "../shared/clock.js";
 import { COMPANY, person } from "./company.js";
-import { CONNECTEAM_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
+import { CONNECTEAM_PATH, SCHEDULER_ID, SETTINGS, SUBMIT_PATH, type Held } from "./settings.js";
 
-const connecteam = new FakeConnecteam({ apiKey: SETTINGS.CT_API_KEY }).addForm(Number(SETTINGS.COMPLIANCE_FORM_ID), "Daily Safety Checklist");
+const connecteam = new FakeConnecteam({ apiKey: SETTINGS.CT_API_KEY }).addForm(Number(SETTINGS.COMPLIANCE_FORM_ID), "Daily Safety Checklist").addScheduler(SCHEDULER_ID);
 for (const { userId, firstName, lastName, role, left, directManager } of COMPANY) {
   connecteam.addUser({
     userId,
@@ -29,14 +29,15 @@ export default {
   ...app,
   async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
-    // For the story: every message the pretend Connecteam was asked to send, and the Compliance Form submissions it has.
+    // For the story: every message the pretend Connecteam was asked to send, and the Compliance Form submissions and Scheduled Shifts it has.
     if (pathname === CONNECTEAM_PATH) {
-      const { dms, posts, submissions } = connecteam;
-      if (request.method !== "PUT") return Response.json({ dms, posts, submissions });
-      const held = await request.json<Pick<FakeConnecteam, "dms" | "posts" | "submissions">>();
-      dms.push(...held.dms);
-      posts.push(...held.posts);
-      submissions.push(...held.submissions);
+      const { dms, posts, submissions, scheduledShifts } = connecteam;
+      if (request.method !== "PUT") return Response.json({ dms, posts, submissions, scheduledShifts: [...scheduledShifts] } satisfies Held);
+      const held = await request.json<Partial<Held>>();
+      dms.push(...(held.dms ?? []));
+      posts.push(...(held.posts ?? []));
+      submissions.push(...(held.submissions ?? []));
+      for (const [key, shift] of held.scheduledShifts ?? []) scheduledShifts.set(key, shift);
       return new Response();
     }
     // For the story: someone sends the Compliance Form. The app hears of it only by webhook, or by asking.

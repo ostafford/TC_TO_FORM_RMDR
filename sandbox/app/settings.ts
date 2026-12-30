@@ -1,3 +1,5 @@
+import type { FakeConnecteam } from "../../test/worker/fake-connecteam.js";
+
 /** The sandbox's made-up Deployment: every setting the app gets, and nobody's real one. */
 export const SETTINGS = {
   CT_API_KEY: "sandbox-api-key",
@@ -20,8 +22,15 @@ export const SETTINGS = {
 /** Each database binding and its id in ./wrangler.jsonc. */
 export const DATABASES = { DB: "sandbox-only" };
 
-/** What the pretend Connecteam in ./worker.ts holds: the messages sent and the Compliance Form submissions. GET reads it, and PUT adds it to a new one. */
+/** What the pretend Connecteam in ./worker.ts holds: the messages sent, the Compliance Form submissions and the Scheduled Shifts. GET reads it, and PUT adds to it. */
 export const CONNECTEAM_PATH = "/sandbox/connecteam";
+
+/** What crosses {@link CONNECTEAM_PATH}, as JSON. */
+export type Held = Pick<FakeConnecteam, "dms" | "posts" | "submissions"> & { scheduledShifts: [string, ScheduledShift][] };
+type ScheduledShift = FakeConnecteam["scheduledShifts"] extends Map<string, infer S> ? S : never;
 
 /** Where the story has someone send the Compliance Form to the pretend Connecteam, in ./worker.ts. */
 export const SUBMIT_PATH = "/sandbox/submit";
+
+/** The pretend Connecteam's one schedule, which holds every Scheduled Shift. */
+export const SCHEDULER_ID = 77;
