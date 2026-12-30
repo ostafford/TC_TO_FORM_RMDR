@@ -18,6 +18,29 @@ The five default labels (needs-triage, needs-info, ready-for-agent, ready-for-hu
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+### Where each kind of fact lives
+
+Each fact has one home. Everywhere else, link to it.
+
+- **What a word means:** `GLOSSARY.md`.
+- **What was decided, and why:** `docs/adr/`.
+- **What the whole product should do:** the spec, issue #19.
+- **What to build now:** the issue you're working on.
+- **How the app should behave:** the tests.
+- **How Connecteam behaves:** `docs/research/`. Each file is a dated finding.
+- **How to deploy and run it:** `docs/RUNBOOK.md`.
+- **Mistakes not to repeat:** `docs/agents/lessons.md`.
+
+Write a code comment only for what the code can't show by itself, such as a
+reason or an outside limit. Keep it short, and put longer reasoning in its home
+above.
+
+When two sources disagree, go by the newest decision in an ADR, or in an issue or
+comment by ostafford. A code comment never wins over one. Correct the outdated
+note in the same pull request and say so there. The spec is an issue, so put its
+new wording in the pull request. If you can't tell which is right, the issue you're
+working on is stuck.
+
 ### Lessons
 
 Read `docs/agents/lessons.md` before you plan a change: mistakes earlier runs
@@ -47,7 +70,7 @@ settles it, perhaps with `grill-me` or `wayfinder`, and labels it again.
 You may start any skill in `.claude/skills/`. Being able to start one isn't
 permission for every step in it. Whatever a skill says:
 
-- Leave merging into `main`, pushing to `main` and deploying to Okky.
+- Merging and deploying stay with Okky. See Merging below.
 - Leave `.claude/hooks/`, `.claude/settings.json`, GitHub's rules and existing
   tests as strict as they are.
 - Leave issues open. Merging a pull request that says "Closes #" closes its
