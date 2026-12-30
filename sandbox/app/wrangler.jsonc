@@ -7,6 +7,7 @@
   "main": "worker.ts",
   // The same as the real wrangler.jsonc. A test compares them.
   "compatibility_date": "2026-08-15",
+  "triggers": { "crons": ["* * * * *"] },
   "d1_databases": [
     {
       "binding": "DB",
