@@ -28,7 +28,7 @@ export type TimeActivityDelivery =
       dedupeKey: string;
       eventType: string;
       userId: number | null;
-      /** The delivery's `eventTimestamp`: a write to the record older than it is ignored (#151). */
+      /** The delivery's `eventTimestamp`: a write to the record older than it is ignored (#151), and so is this delete after a newer write (#155). */
       eventAt: number | null;
       timeActivityId: string;
     }

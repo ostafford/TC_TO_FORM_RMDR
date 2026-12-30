@@ -58,7 +58,7 @@ export interface SegmentWrite {
 /** A delete delivery for a Shift Segment or a manual break: it names the record only. */
 export interface RecordDelete {
   timeActivityId: string;
-  /** The delivery's `eventTimestamp`: an older delivery for the record is ignored (#151). */
+  /** The delivery's `eventTimestamp`: an older delivery for the record is ignored (#151), and so is this delete after a newer one (#155). */
   eventAt: number | null;
 }
 
@@ -404,7 +404,7 @@ export class WorkList {
    * A manual break was deleted: the Shift it started from no longer runs
    * through it. A break never recorded changes no Shift, but its delete is
    * remembered (#151). A delete older than the break's last delivery changes
-   * nothing (#155).
+   * no Shift either (#155).
    */
   async deleteBreak(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     await this.#rememberDelete(d);
@@ -550,7 +550,7 @@ export class WorkList {
    * a Shift has no segments left, its pending steps are cancelled: the cron
    * skips it while `deleted_at` is set. A segment that was never recorded
    * changes no Shift, but its delete is remembered (#151). A delete older than
-   * the segment's last delivery changes nothing (#155): the statement that
+   * the segment's last delivery changes no Shift either (#155): the statement that
    * removes it checks this itself, so an edit landing meanwhile is kept.
    */
   async deleteSegment(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
