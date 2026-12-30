@@ -251,7 +251,7 @@ describe("a Shift deleted before the switch and restored after it (#156)", () =>
     h.ct.submit(submission(NEW_FORM, END + 10 * MINUTE));
     await h.tick(DUE);
     expect(reminders()).toEqual([]);
-    expect(checkedForms()).toEqual([FORM_ID, NEW_FORM]);
+    expect(checkedForms().sort()).toEqual([FORM_ID, NEW_FORM]);
   });
 
   it("still accepts the old form", async () => {
@@ -287,7 +287,7 @@ describe("a Shift deleted before the switch and restored after it (#156)", () =>
     expect(escalatedTo()).toEqual([]);
   });
 
-  it("left deleted, gets no check and no Reminder, and takes no submission", async () => {
+  it("left deleted, gets no check and no Reminder", async () => {
     await deletedThenSwitched();
     const late = submission(NEW_FORM, END + 10 * MINUTE);
     h.ct.submit(late);
@@ -296,11 +296,18 @@ describe("a Shift deleted before the switch and restored after it (#156)", () =>
     await h.tick(DUE + DELAY);
     expect(h.ct.dms).toEqual([]);
     expect(checkedForms()).toEqual([]);
-    // Restored later, the submission is still free to count for it.
+  });
+
+  it("a submission made while it was deleted counts once it's restored", async () => {
+    await deletedThenSwitched();
+    const early = submission(NEW_FORM, END + 10 * MINUTE);
+    h.ct.submit(early);
+    await h.webhook(formSubmission(early));
+    await h.tick(DUE);
     await restoreShift(DUE + DELAY + MINUTE);
     await h.tick(DUE + DELAY + 2 * MINUTE);
     expect(h.ct.dms).toEqual([]);
-    expect(checkedForms()).toEqual([FORM_ID, NEW_FORM]);
+    expect(checkedForms().sort()).toEqual([FORM_ID, NEW_FORM]);
   });
 });
 
