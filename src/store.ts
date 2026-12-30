@@ -1229,7 +1229,8 @@ export class WorkList {
    * since last seen, every Shift still needing a form accepts the new one as
    * well as the ones it had: someone mid-Shift at a switch may submit either,
    * the form they were told about or the new one. Shifts recorded from now on
-   * take only the new one (`recordSegment`). Safe to repeat and to overlap.
+   * take only the new one (`recordSegment`). A deleted Shift learns it too, as
+   * it may be restored (#156). Safe to repeat and to overlap.
    * Returns whether it had changed.
    */
   async noteComplianceForm(formId: number): Promise<boolean> {
@@ -1242,7 +1243,7 @@ export class WorkList {
             this.db
               .prepare(
                 `UPDATE shifts SET form_ids = json_insert(form_ids, '$[#]', ?1)
-                 WHERE status IN (${NEEDS_FORM}) AND deleted_at IS NULL AND credited_submission_id IS NULL
+                 WHERE status IN (${NEEDS_FORM}) AND credited_submission_id IS NULL
                    AND NOT EXISTS (SELECT 1 FROM json_each(shifts.form_ids) WHERE value = ?1)`,
               )
               .bind(formId),

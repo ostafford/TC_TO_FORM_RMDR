@@ -8,7 +8,7 @@
  * Hours: ./quiet-hours.test.ts).
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { FORM_ID, formSubmission, harness, resetDb, taskCompleted, timeActivity } from "./harness.js";
+import { deletion, FORM_ID, formSubmission, harness, resetDb, taskCompleted, timeActivity } from "./harness.js";
 import type { FakeSubmission, FakeUser } from "./fake-connecteam.js";
 
 const MINUTE = 60;
@@ -224,6 +224,83 @@ describe("the old Compliance Form deleted after the switch (#150)", () => {
     expect(theTask().status).toBe("completed");
     await h.tick(DUE + DELAY + 2 * HOUR + MINUTE);
     expect(blocked()).toEqual([]);
+  });
+});
+
+describe("a Shift deleted before the switch and restored after it (#156)", () => {
+  const deleteShift = (at: number) => h.webhook(deletion({ userId: JORDAN.userId, id: "ta-1", at }));
+  /** A geofence approval recreates the record under a new id. */
+  const restoreShift = (at: number) =>
+    h.webhook(
+      timeActivity({ eventType: "admin_approved_clock_out_outside_geo_fence_request", userId: JORDAN.userId, id: "ta-2", start: START, end: END }),
+      { at },
+    );
+
+  /** Jordan's finished Shift is deleted, and the form is switched while it's gone. */
+  async function deletedThenSwitched() {
+    await h.tick(START - HOUR);
+    await h.webhook(shift("ta-1", START, END));
+    await deleteShift(END + MINUTE);
+    await switchForm();
+    await h.tick(END + 2 * MINUTE);
+  }
+
+  it("accepts the new form", async () => {
+    await deletedThenSwitched();
+    await restoreShift(END + 5 * MINUTE);
+    h.ct.submit(submission(NEW_FORM, END + 10 * MINUTE));
+    await h.tick(DUE);
+    expect(reminders()).toEqual([]);
+    expect(checkedForms()).toEqual([FORM_ID, NEW_FORM]);
+  });
+
+  it("still accepts the old form", async () => {
+    await deletedThenSwitched();
+    await restoreShift(END + 5 * MINUTE);
+    h.ct.submit(submission(FORM_ID, END + 10 * MINUTE));
+    await h.tick(DUE);
+    expect(reminders()).toEqual([]);
+    expect(checkedForms()).toEqual([FORM_ID]);
+  });
+
+  it("with the old form deleted too, a submission of the new form means no Reminder", async () => {
+    await deletedThenSwitched();
+    await restoreShift(END + 5 * MINUTE);
+    h.ct.forms.delete(FORM_ID);
+    h.ct.submit(submission(NEW_FORM, END + 10 * MINUTE));
+    await h.tick(DUE);
+    await h.tick(DUE + DELAY);
+    expect(h.ct.dms).toEqual([]);
+  });
+
+  it("deleted after its Reminder, a submission of the new form cancels its Escalation", async () => {
+    await h.tick(START - HOUR);
+    await h.webhook(shift("ta-1", START, END));
+    await h.tick(DUE);
+    expect(reminders()).toHaveLength(1);
+    await deleteShift(DUE + MINUTE);
+    await switchForm();
+    await h.tick(DUE + 2 * MINUTE);
+    await restoreShift(DUE + 5 * MINUTE);
+    h.ct.submit(submission(NEW_FORM, DUE + HOUR));
+    await h.tick(DUE + DELAY);
+    expect(escalatedTo()).toEqual([]);
+  });
+
+  it("left deleted, gets no check and no Reminder, and takes no submission", async () => {
+    await deletedThenSwitched();
+    const late = submission(NEW_FORM, END + 10 * MINUTE);
+    h.ct.submit(late);
+    await h.webhook(formSubmission(late));
+    await h.tick(DUE);
+    await h.tick(DUE + DELAY);
+    expect(h.ct.dms).toEqual([]);
+    expect(checkedForms()).toEqual([]);
+    // Restored later, the submission is still free to count for it.
+    await restoreShift(DUE + DELAY + MINUTE);
+    await h.tick(DUE + DELAY + 2 * MINUTE);
+    expect(h.ct.dms).toEqual([]);
+    expect(checkedForms()).toEqual([FORM_ID, NEW_FORM]);
   });
 });
 
