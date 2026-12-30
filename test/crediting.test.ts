@@ -18,6 +18,7 @@ const shift = (id: string, start: number, over: Partial<CreditCandidate> = {}): 
   startAt: start,
   startTz: SYD,
   graceEndsAt: start + 8 * HOUR + HOUR / 2,
+  restoredAt: null,
   status: "grace",
   formIds: [FORM],
   ...over,

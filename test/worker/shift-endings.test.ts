@@ -3,7 +3,7 @@
  * corrections never cause repeat messages. User stories 29, 32, 33 and 34 on #19.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { FORM_ID, deletion, formSubmission, harness, resetDb, timeActivity } from "./harness.js";
+import { FORM_ID, deletion, formSubmission, harness, manualBreak, resetDb, timeActivity } from "./harness.js";
 
 // Tue 6 Oct 2026, 9:00 am to 5:02 pm in Sydney (AEDT, UTC+11).
 const START = Date.UTC(2026, 9, 5, 22, 0) / 1000;
@@ -208,6 +208,89 @@ describe("a geofence approval that deletes and recreates the record with a new i
       await h.tick(END + GRACE + MINUTE);
       expect(h.ct.dms, order).toHaveLength(1);
     }
+  });
+});
+
+describe("a Shift restored after its Grace Period (#162)", () => {
+  const RESTORED = END + 3 * HOUR;
+  const submitted = (at: number) => {
+    const s = { formSubmissionId: `s-${at}`, formId: FORM_ID, submittingUserId: JORDAN.userId, submissionTimestamp: at };
+    h.ct.submit(s);
+    return s;
+  };
+  const deleteShift = () => h.webhook(deletion({ userId: JORDAN.userId, id: "ta-1", at: END + MINUTE }));
+  /** A geofence approval recreates the record under a new id. */
+  const restoreShift = (at = RESTORED) =>
+    h.webhook(event("admin_approved_clock_out_outside_geo_fence_request", { id: "ta-2" }), { at });
+
+  it("with a form submitted while it was deleted, gets no Reminder and no Escalation", async () => {
+    h.ct.addUser({ userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" });
+    await h.webhook(event("clock_out"));
+    await deleteShift();
+    await h.webhook(formSubmission(submitted(END + 2 * HOUR)));
+    await restoreShift();
+    await h.tick(RESTORED + MINUTE);
+    await h.tick(RESTORED + 5 * HOUR);
+    expect(h.ct.dms).toEqual([]);
+  });
+
+  it("with nothing submitted, still gets its Reminder", async () => {
+    await h.webhook(event("clock_out"));
+    await deleteShift();
+    await restoreShift();
+    await h.tick(RESTORED + MINUTE);
+    expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+  });
+
+  it("leaves a form submitted during another Shift to that Shift", async () => {
+    await h.webhook(event("clock_out"));
+    await deleteShift();
+    const later = { start: END + HOUR, end: END + 4 * HOUR };
+    await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-later", start: later.start }));
+    // No form_submission webhook: the restored Shift's check is first to see it.
+    submitted(END + 2 * HOUR);
+    await restoreShift();
+    await h.tick(RESTORED + MINUTE);
+    await h.webhook(event("clock_out", { id: "ta-later", ...later }));
+    await h.tick(later.end + GRACE);
+    expect(h.ct.dms.map((d) => d.text.match(/Shift: .*/)?.[0])).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm"]);
+  });
+
+  it("counts a form submitted while it was deleted when its webhook arrives after the restore", async () => {
+    await h.webhook(event("clock_out"));
+    await deleteShift();
+    const s = submitted(END + 2 * HOUR);
+    await restoreShift();
+    await h.webhook(formSubmission(s), { at: RESTORED + 10 });
+    await h.tick(RESTORED + MINUTE);
+    expect(h.ct.calls).toEqual([]);
+  });
+
+  it("with a manual break in it, counts a form submitted while it was deleted", async () => {
+    const lunch = { start: START + 3 * HOUR, end: START + 4 * HOUR };
+    const morning = { start: START, end: lunch.start };
+    const afternoon = { start: lunch.end, end: END };
+    await h.webhook(event("clock_out", { id: "ta-am", ...morning }));
+    await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...lunch }));
+    await h.webhook(event("clock_out", { id: "ta-pm", ...afternoon }));
+    await h.webhook(deletion({ userId: JORDAN.userId, id: "ta-am", at: END + MINUTE }));
+    await h.webhook(deletion({ userId: JORDAN.userId, id: "ta-pm", at: END + MINUTE }));
+    submitted(END + 2 * HOUR);
+    await h.webhook(event("admin_add", { id: "ta-am-2", ...morning }), { at: RESTORED });
+    await h.webhook(event("admin_add", { id: "ta-pm-2", ...afternoon }), { at: RESTORED });
+    await h.tick(RESTORED + MINUTE);
+    expect(h.ct.dms).toEqual([]);
+    expect(checks()).toHaveLength(1);
+  });
+
+  it("a later edit to its end doesn't lose a form submitted while it was deleted", async () => {
+    await h.webhook(event("clock_out"));
+    await deleteShift();
+    submitted(END + 2 * HOUR);
+    await restoreShift();
+    await h.webhook({ ...event("admin_edit", { id: "ta-2", end: END - HOUR }), eventTimestamp: RESTORED + 10 });
+    await h.tick(RESTORED + MINUTE);
+    expect(h.ct.dms).toEqual([]);
   });
 });
 
