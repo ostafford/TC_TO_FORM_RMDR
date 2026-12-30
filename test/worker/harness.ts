@@ -66,6 +66,11 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
           h.beforeFold = null;
           await hook();
         }
+        if (h.beforeRecord && sql.trimStart().startsWith("INSERT INTO shifts")) {
+          const hook = h.beforeRecord;
+          h.beforeRecord = null;
+          await hook();
+        }
         return db.batch(statements);
       };
     },
@@ -109,6 +114,13 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
      * `null` once it has run.
      */
     beforeFold: null as (() => Promise<void>) | null,
+
+    /**
+     * Runs once, just before the Worker next saves a Shift Segment, after it
+     * has looked up its Shift: for racing a fold with it (#173). Back to
+     * `null` once it has run.
+     */
+    beforeRecord: null as (() => Promise<void>) | null,
 
     /** While set, any D1 statement it matches fails (#145). */
     failSql: null as RegExp | null,
