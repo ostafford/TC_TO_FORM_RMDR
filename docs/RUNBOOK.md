@@ -213,7 +213,7 @@ It's fixed, not a setting, and **it can't be undone**.
 
 | Record | Deleted 90 days after |
 |---|---|
-| A Shift that's submitted, escalated or was known too late to check, with its Shift Segments, send claims and Reminder Task record | it ended, or its submission was credited if that's later |
+| A Shift that's submitted, escalated or was known too late to check, with its Shift Segments (deleted ones too), send claims and Reminder Task record | it ended, or its submission was credited if that's later |
 | A Shift deleted in Connecteam | it ended, or it was deleted if it has no recorded end |
 | A webhook delivery | it arrived (the last clock-out one is always kept) |
 | A manual break | it ended, or it started if it never did |
