@@ -82,6 +82,13 @@ const NOT_OLDER = (table: string) => `excluded.event_at IS NULL OR ${table}.even
 const NOT_DELETED_SINCE = (id: string, eventAt: string) =>
   `NOT EXISTS (SELECT 1 FROM deleted_records WHERE time_activity_id = ${id} AND event_at > ${eventAt})`;
 
+/**
+ * A delete's guard: the record's last delivery is no newer than the delete
+ * (#155). `eventAt` is the delete's parameter. A delete with no event time, or
+ * a record no delivery has stamped, passes.
+ */
+const NOT_EDITED_SINCE = (eventAt: string) => `(${eventAt} IS NULL OR event_at IS NULL OR event_at <= ${eventAt})`;
+
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
 const MAX_JOINS = 10;
 
@@ -396,7 +403,8 @@ export class WorkList {
   /**
    * A manual break was deleted: the Shift it started from no longer runs
    * through it. A break never recorded changes no Shift, but its delete is
-   * remembered (#151).
+   * remembered (#151). A delete older than the break's last delivery changes
+   * nothing (#155).
    */
   async deleteBreak(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     await this.#rememberDelete(d);
@@ -406,7 +414,9 @@ export class WorkList {
       .first<{ user_id: number; start_at: number }>();
     const from = known ? await this.#shiftEndingAt(known.user_id, known.start_at) : null;
     await this.db.batch([
-      this.db.prepare("DELETE FROM manual_breaks WHERE time_activity_id = ?").bind(d.timeActivityId),
+      this.db
+        .prepare(`DELETE FROM manual_breaks WHERE time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")}`)
+        .bind(d.timeActivityId, d.eventAt),
       ...(from ? this.#refreshTimes(from, opts.gracePeriodMinutes * 60) : []),
     ]);
   }
@@ -539,7 +549,9 @@ export class WorkList {
    * (a geofence approval's recreated record may be the only one closed). Once
    * a Shift has no segments left, its pending steps are cancelled: the cron
    * skips it while `deleted_at` is set. A segment that was never recorded
-   * changes no Shift, but its delete is remembered (#151).
+   * changes no Shift, but its delete is remembered (#151). A delete older than
+   * the segment's last delivery changes nothing (#155): the statement that
+   * removes it checks this itself, so an edit landing meanwhile is kept.
    */
   async deleteSegment(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     const now = opts.now;
@@ -550,7 +562,9 @@ export class WorkList {
       .first<{ shift_id: string }>();
     if (!known) return;
     await this.db.batch([
-      this.db.prepare("DELETE FROM shift_segments WHERE time_activity_id = ?").bind(d.timeActivityId),
+      this.db
+        .prepare(`DELETE FROM shift_segments WHERE time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")}`)
+        .bind(d.timeActivityId, d.eventAt),
       ...this.#refreshTimes(known.shift_id, opts.gracePeriodMinutes * 60),
       this.db
         .prepare(
