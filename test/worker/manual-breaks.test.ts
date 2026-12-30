@@ -298,3 +298,125 @@ describe("a break an Admin adds later, splitting a finished record into new ids"
     expect(h.ct.dms).toEqual([]);
   });
 });
+
+describe("a Shift with a break, added by an Admin the next day (#169)", () => {
+  /** The next day at `hour`, Sydney. */
+  const nextDay = (hour: number, minute = 0) => syd(24 + hour, minute);
+  const NOON = syd(12);
+  const ONE = syd(13);
+  const FIVE = syd(17);
+  /** Over 24 hours after the morning and the break ended, under 24 after the afternoon did. */
+  const ADDED = nextDay(14);
+
+  const deliveries = {
+    morning: () => timeActivity({ eventType: "admin_add", userId: user, id: "ta-am", start: START, end: NOON }),
+    break: () => manualBreak({ eventType: "admin_add", userId: user, id: "br-1", start: NOON, end: ONE }),
+    afternoon: () => timeActivity({ eventType: "admin_add", userId: user, id: "ta-pm", start: ONE, end: FIVE }),
+  };
+  type Delivery = keyof typeof deliveries;
+  const add = (what: Delivery, at: number) => h.webhook({ ...deliveries[what](), eventTimestamp: at }, { at });
+
+  const orders: Delivery[][] = [
+    ["break", "morning", "afternoon"],
+    ["break", "afternoon", "morning"],
+    ["morning", "break", "afternoon"],
+    ["morning", "afternoon", "break"],
+    ["afternoon", "break", "morning"],
+    ["afternoon", "morning", "break"],
+  ];
+
+  describe.each(orders)("%s, %s, then %s", (...order) => {
+    it("gets one Reminder, for the whole Shift", async () => {
+      for (const what of order) await add(what, ADDED);
+      await h.tick(ADDED + MINUTE);
+      await h.tick(ADDED + HOUR);
+      expect(h.ct.dms.map((d) => d.text.match(/Shift: .*/)?.[0])).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:00 pm"]);
+    });
+
+    it("gets one Reminder with a cron run after each", async () => {
+      for (const [i, what] of order.entries()) {
+        await add(what, ADDED + 2 * i * MINUTE);
+        await h.tick(ADDED + (2 * i + 1) * MINUTE);
+      }
+      expect(h.ct.dms).toHaveLength(1);
+    });
+
+    it.each([
+      ["morning", START + HOUR],
+      ["afternoon", ONE + HOUR],
+    ])("gets none with a form submitted during the %s", async (_, at) => {
+      submitted(at);
+      for (const what of order) await add(what, ADDED);
+      await h.tick(ADDED + MINUTE);
+      await h.tick(ADDED + HOUR);
+      expect(checks()).toHaveLength(1);
+      expect(h.ct.dms).toEqual([]);
+    });
+
+    it("gets none when it's all added more than 24 hours after its last part ended", async () => {
+      for (const what of order) await add(what, nextDay(17, 1));
+      await h.tick(nextDay(17, 2));
+      await h.tick(nextDay(19));
+      expect(h.ct.calls).toEqual([]);
+    });
+  });
+
+  const submitted = (at: number) =>
+    h.ct.submit({ formSubmissionId: "s-1", formId: FORM_ID, submittingUserId: user, submissionTimestamp: at });
+
+  it("gets one Reminder when both parts arrive at the same moment", async () => {
+    await add("break", ADDED);
+    await Promise.all([add("morning", ADDED), add("afternoon", ADDED)]);
+    await h.tick(ADDED + MINUTE);
+    await h.tick(ADDED + HOUR);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
+  it("gets one Reminder when the morning arrives during the afternoon's check", async () => {
+    await add("break", ADDED);
+    await add("afternoon", ADDED);
+    const stall = h.ct.stallNext("GET", "/users/v1/users");
+    const check = h.tick(ADDED + MINUTE);
+    await stall.reached;
+    await add("morning", ADDED + MINUTE);
+    stall.release(null);
+    await check;
+    await h.tick(ADDED + 2 * MINUTE);
+    await h.tick(ADDED + 10 * MINUTE);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
+  it("gets no Escalation when the form was submitted during the morning, added after the afternoon's Reminder", async () => {
+    h.ct.addUser({ userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" });
+    submitted(START + HOUR);
+    await add("break", ADDED);
+    await add("afternoon", ADDED);
+    await h.tick(ADDED + MINUTE);
+    await add("morning", ADDED + 2 * MINUTE);
+    await h.tick(ADDED + 20 * HOUR);
+    expect(h.ct.dms.map((d) => d.userId)).toEqual([user]);
+  });
+
+  it("across two breaks gets one Reminder, when only the last part ended less than 24 hours before", async () => {
+    await add("morning", ADDED);
+    await h.webhook(timeActivity({ eventType: "admin_add", userId: user, id: "ta-mid", start: ONE, end: syd(13, 30) }), { at: ADDED });
+    await h.webhook(timeActivity({ eventType: "admin_add", userId: user, id: "ta-last", start: syd(13, 45), end: FIVE }), { at: ADDED });
+    await h.webhook(manualBreak({ eventType: "admin_add", userId: user, id: "br-2", start: syd(13, 30), end: syd(13, 45) }), { at: ADDED });
+    await add("break", ADDED);
+    await h.tick(ADDED + MINUTE);
+    await h.tick(ADDED + HOUR);
+    expect(h.ct.dms.map((d) => d.text.match(/Shift: .*/)?.[0])).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:00 pm"]);
+  });
+
+  it("counts from when its first part was known, when an edit then ends it earlier", async () => {
+    await add("break", ADDED);
+    await add("morning", ADDED);
+    await add("afternoon", nextDay(16, 30));
+    await h.webhook(
+      { ...timeActivity({ eventType: "admin_edit", userId: user, id: "ta-pm", start: ONE, end: syd(16) }), eventTimestamp: nextDay(16, 31) },
+      { at: nextDay(16, 31) },
+    );
+    await h.tick(nextDay(16, 32));
+    expect(h.ct.dms).toHaveLength(1);
+  });
+});
