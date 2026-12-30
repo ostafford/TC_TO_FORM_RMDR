@@ -54,6 +54,7 @@ back. To count them: `grep -c '^- \[' docs/agents/lessons.md`.
 
 ## The list
 
+- [testing] When a checker walks a range, refuse whatever is asked for outside it, at both ends. The sandbox's story player refused a message expected before its clock's time, and passed one expected after its last minute without ever looking for it. (#179, 2026-12-30)
 - [security] [testing] After blocking a way out, try the others for real against a local server: raw sockets, redirects your own test client follows, and values the build writes into the code. Replacing `fetch` missed raw sockets, and the locked sandbox still followed a redirect from Node. (#175, 2026-12-30)
 - [timing] When a status is decided from part of a Shift, decide it again whenever more of it arrives, rather than correcting it at the one place the bug shows. Fixing `too_late` only where two parts join left it wrong when a part was deleted and restored, or came later still, and deciding it again with no time limit sent Reminders for weeks-old Shifts. (#169, 2026-12-30)
 - [database] After adding a column to `shifts`, check what `#joinAcrossBreaks` in `src/store.ts` should carry over: it deletes the folded Shift's row, and its values with it. A restored Shift with a manual break lost when it was restored. (#162, 2026-12-30)

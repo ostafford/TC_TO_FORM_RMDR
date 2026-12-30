@@ -53,6 +53,10 @@ const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.
 export async function play(story: Story, { clock, newMessages, show, say }: Stage): Promise<void> {
   const times = [...story.steps, ...story.expected].map((s) => s.at);
   if (times.some((at) => at < clock.now)) throw new Error("The story has something before the clock's own time.");
+  // It would never be played or looked for, and the story would still pass.
+  if (times.some((at) => at > story.until)) throw new Error("The story has something after the story ends.");
+  const stranger = story.expected.find((e) => !story.people.includes(e.to));
+  if (stranger) throw new Error(`${stranger.to} isn't one of the story's people.`);
 
   // Every minute, so a message is known to the minute, and any step between two.
   const stops = new Set([...times, story.until]);
@@ -62,7 +66,7 @@ export async function play(story: Story, { clock, newMessages, show, say }: Stag
   const margin = " ".repeat(width + 2);
   const got = new Map<string, string[]>(story.people.map((p) => [p, []]));
 
-  for (const now of [...stops].filter((at) => at <= story.until).sort((a, b) => a - b)) {
+  for (const now of [...stops].sort((a, b) => a - b)) {
     await clock.goTo(now);
     const tell = (what: string) => say(`${show(now).padStart(width)}  ${what}`);
     for (const step of story.steps.filter((s) => s.at === now)) {

@@ -23,5 +23,5 @@ export const DATABASES = { DB: "sandbox-only" };
 /** Where the story reads the messages sent, from ./worker.ts. */
 export const MESSAGES_PATH = "/sandbox/messages";
 
-/** Where the story has someone send a form to the pretend Connecteam, in ./worker.ts. */
+/** Where the story has someone send the Compliance Form to the pretend Connecteam, in ./worker.ts. */
 export const SUBMIT_PATH = "/sandbox/submit";

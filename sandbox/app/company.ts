@@ -2,7 +2,8 @@
  * The sandbox's made-up company (#179): eight people who live through the
  * same day and night. Each entry holds one person's day and every message
  * they should get, so a new story is one new entry. Someone with no `gets`
- * should get nothing.
+ * should get nothing. A first name is how the others point at someone, so each
+ * is used once.
  *
  * Times are on the wall clock in the sandbox's time zone, such as "5:30 PM",
  * or "7:00 AM tomorrow". They're written out, not worked out from the
@@ -17,15 +18,15 @@ export interface Person {
   /** They've left: archived in Connecteam. */
   left?: true;
   /** Their direct manager's first name. */
-  manager?: string;
+  directManager?: string;
   day?: Does[];
   gets?: Gets[];
 }
 
 export type Does =
-  | { at: string; does: "clocks in" | "clocks out" | "sends the form" }
-  /** The pretend Connecteam has the form, but the app is never told. */
-  | { at: string; does: "sends the form, but its webhook never arrives" }
+  | { at: string; does: "clocks in" | "clocks out" | "sends the Compliance Form" }
+  /** The pretend Connecteam has it, but the app is never told. */
+  | { at: string; does: "sends the Compliance Form, but its webhook never arrives" }
   /** Only said, to help someone reading the story. */
   | { at: string; note: string };
 
@@ -41,7 +42,7 @@ export const COMPANY: Person[] = [
     userId: 501,
     firstName: "Mia",
     lastName: "Example",
-    manager: "Sam",
+    directManager: "Sam",
     day: [
       { at: "9:00 AM", does: "clocks in" },
       { at: "5:00 PM", does: "clocks out" },
@@ -53,23 +54,23 @@ export const COMPANY: Person[] = [
     userId: 502,
     firstName: "Noah",
     lastName: "Nobody",
-    manager: "Sam",
+    directManager: "Sam",
     day: [
       { at: "9:00 AM", does: "clocks in" },
       { at: "5:00 PM", does: "clocks out" },
-      { at: "5:10 PM", does: "sends the form" },
+      { at: "5:10 PM", does: "sends the Compliance Form" },
     ],
   },
   {
     userId: 503,
     firstName: "Ava",
     lastName: "Anyone",
-    manager: "Priya",
+    directManager: "Priya",
     day: [
       { at: "9:00 AM", does: "clocks in" },
       { at: "5:00 PM", does: "clocks out" },
-      { at: "8:00 PM", does: "sends the form, but its webhook never arrives" },
-      { at: "7:00 AM tomorrow", note: "Ava's Escalation was held too, but the app looks again and finds her form" },
+      { at: "8:00 PM", does: "sends the Compliance Form, but its webhook never arrives" },
+      { at: "7:00 AM tomorrow", note: "Ava's Escalation was held too, but the app looks again and finds her Compliance Form" },
     ],
     gets: [{ at: "5:30 PM", message: "Reminder" }],
   },
@@ -77,7 +78,7 @@ export const COMPANY: Person[] = [
     userId: 504,
     firstName: "Leo",
     lastName: "Placeholder",
-    manager: "Priya",
+    directManager: "Priya",
     day: [
       { at: "9:00 AM", does: "clocks in" },
       { at: "1:00 PM", does: "clocks out" },
@@ -114,3 +115,10 @@ export const COMPANY: Person[] = [
   },
   { userId: 32, firstName: "Ben", lastName: "Bygone", role: "Admin", left: true },
 ];
+
+/** The one person with this first name. */
+export function person(firstName: string, company: Person[] = COMPANY): Person {
+  const found = company.filter((p) => p.firstName === firstName);
+  if (found.length !== 1) throw new Error(`${found.length} people in the company are called ${firstName}, and it takes exactly one.`);
+  return found[0]!;
+}

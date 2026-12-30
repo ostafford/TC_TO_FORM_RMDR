@@ -103,8 +103,13 @@ describe("playing a story", { timeout: 30_000 }, () => {
     expect(clock.now).toBeLessThan(NINE + 5 * MINUTE);
   });
 
-  it("won't start on a step in the clock's past", async () => {
-    const { result } = await playWith([], [{ at: NINE - MINUTE, to: "Ann", name: "Answer", words: [] }]);
-    await expect(result).rejects.toThrow("before the clock");
+  it.each([
+    ["in the clock's past", { at: NINE - MINUTE, to: "Ann" }, "before the clock"],
+    ["after it stops looking, where a message would never be checked", { at: NINE + 6 * MINUTE, to: "Ann" }, "after the story ends"],
+    ["for someone who isn't in it", { at: NINE + MINUTE, to: "Dan" }, "Dan isn't one of the story's people"],
+  ])("won't start on a message %s", async (_what, expected, problem) => {
+    const { result, clock } = await playWith([], [{ ...expected, name: "Answer", words: [] }]);
+    await expect(result).rejects.toThrow(problem);
+    expect(clock.now).toBe(NINE);
   });
 });

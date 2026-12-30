@@ -9,7 +9,7 @@ import { formSubmission, timeActivity } from "../../test/worker/webhooks.js";
 import { startClock } from "../shared/clock.js";
 import { play, type Expected, type Step } from "../shared/play.js";
 import type { Sandbox } from "../shared/start.js";
-import { COMPANY, type Gets, type Person } from "./company.js";
+import { COMPANY, person, type Gets, type Person } from "./company.js";
 import { MESSAGES_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
 
 const MINUTE = 60;
@@ -22,7 +22,10 @@ const wallClock = new Intl.DateTimeFormat("en-US", { timeZone: SETTINGS.TIME_ZON
 const show = (at: number) => wallClock.format(at * 1000);
 
 /** Plays the whole company's day and night, saying each step. Throws if anyone's messages aren't as their entry says. */
-export async function playCompany(sandbox: Sandbox, say: (line: string) => void, company: Person[] = COMPANY): Promise<void> {
+export async function playCompany(sandbox: Sandbox, say: (line: string) => void): Promise<void> {
+  // The pretend Connecteam in ./worker.ts has these same people.
+  const company = COMPANY;
+  for (const { firstName } of company) person(firstName);
   // Today, as migration 0016 uses the real time.
   const today = Math.floor((Date.now() / 1000 + AHEAD) / DAY) * DAY - AHEAD;
   const at = (time: string) => {
@@ -57,27 +60,23 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
         submittingUserId: who.userId,
         submissionTimestamp: time,
       };
-      const what = did.does === "clocks out" && !who.day!.some((d) => "does" in d && d.does === "sends the form" && at(d.at) <= time) ? "clocks out without the Compliance Form" : did.does;
       steps.push({
         at: time,
-        what: `${who.firstName} ${what}`,
+        what: `${who.firstName} ${did.does}`,
         async run() {
           if (did.does === "clocks in") await webhook(who, timeActivity({ ...record, eventType: "clock_in" }));
           else if (did.does === "clocks out") await webhook(who, timeActivity({ ...record, eventType: "clock_out", end: time }));
           else {
-            await sandbox.fetch(SUBMIT_PATH, { method: "POST", body: JSON.stringify(form) });
-            if (did.does === "sends the form") await webhook(who, formSubmission(form));
+            const { status } = await sandbox.fetch(SUBMIT_PATH, { method: "POST", body: JSON.stringify(form) });
+            if (status !== 200) throw new Error(`${who.firstName}: the pretend Connecteam answered ${status} to the Compliance Form.`);
+            if (did.does === "sends the Compliance Form") await webhook(who, formSubmission(form));
           }
         },
       });
     }
   }
 
-  const fullName = (firstName: string) => {
-    const person = company.find((p) => p.firstName === firstName);
-    if (!person) throw new Error(`Nobody in the company is called ${firstName}.`);
-    return `${person.firstName} ${person.lastName}`;
-  };
+  const fullName = (firstName: string) => `${firstName} ${person(firstName).lastName}`;
   const everyone = company.map((p) => fullName(p.firstName));
   const others = (named: string[]) => everyone.filter((name) => !named.includes(name));
 

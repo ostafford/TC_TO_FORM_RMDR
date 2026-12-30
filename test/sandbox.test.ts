@@ -58,15 +58,15 @@ describe("npm run sandbox", { timeout: 60_000 }, () => {
     const reminder = (at: string, name: string) => new RegExp(String.raw`${at} +${name} gets the Reminder:\n +\| Hi ${name} 👋\n +\|\n +\| We haven't received your form for this shift yet.`);
 
     // Mia never sends the form.
-    expect(first.output).toMatch(/5:00 PM\s+Mia clocks out without the Compliance Form/);
+    expect(first.output).toMatch(/5:00 PM\s+Mia clocks out\n/);
     expect(first.output).toMatch(reminder("5:30 PM", "Mia"));
     expect(first.output.match(/Hi Mia/g)).toHaveLength(1);
     expect(first.output).toMatch(/9:30 PM\s+Mia's Escalation is due/);
     // Noah sends it in time, and Ava's webhook is lost.
-    expect(first.output).toMatch(/5:10 PM\s+Noah sends the form\n/);
+    expect(first.output).toMatch(/5:10 PM\s+Noah sends the Compliance Form\n/);
     expect(first.output).not.toContain("Hi Noah");
     expect(first.output).toMatch(reminder("5:30 PM", "Ava"));
-    expect(first.output).toMatch(/8:00 PM\s+Ava sends the form, but its webhook never arrives/);
+    expect(first.output).toMatch(/8:00 PM\s+Ava sends the Compliance Form, but its webhook never arrives/);
     // Leo finishes early, so his Escalation beats Quiet Hours. Priya gets it once.
     expect(first.output).toMatch(reminder("1:30 PM", "Leo"));
     expect(first.output).toMatch(/5:30 PM\s+Priya and Olive get the Escalation about Leo:\n +\| MISSING COMPLIANCE FORM\n +\|\n +\| Employee: Leo Placeholder\n/);
@@ -126,7 +126,7 @@ describe("npm run sandbox", { timeout: 60_000 }, () => {
   });
 
   it.each([
-    ["Noah forgets his form too", '{ at: "5:10 PM", does: "sends the form" },', "", "Noah: got a message at 5:30 PM that isn't in the story.\n| Hi Noah"],
+    ["Noah forgets his form too", '{ at: "5:10 PM", does: "sends the Compliance Form" },', "", "Noah: got a message at 5:30 PM that isn't in the story.\n| Hi Noah"],
     ["Ben comes back", 'role: "Admin", left: true }', 'role: "Admin" }', "Ben: got a message at 5:30 PM that isn't in the story.\n| MISSING COMPLIANCE FORM\n|\n| Employee: Leo Placeholder"],
   ])("names the person whose day changed, when %s", async (_what, from, to, message) => {
     const { status, output } = await withChange("sandbox/app/company.ts", from, to);

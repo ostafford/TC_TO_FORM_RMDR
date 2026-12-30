@@ -6,11 +6,11 @@ import type { Env } from "../../src/env.js";
 import { createWorker } from "../../src/index.js";
 import { FakeConnecteam, type FakeSubmission } from "../../test/worker/fake-connecteam.js";
 import { ARRIVAL_HEADER } from "../shared/clock.js";
-import { COMPANY } from "./company.js";
+import { COMPANY, person } from "./company.js";
 import { MESSAGES_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
 
 const connecteam = new FakeConnecteam({ apiKey: SETTINGS.CT_API_KEY }).addForm(Number(SETTINGS.COMPLIANCE_FORM_ID), "Daily Safety Checklist");
-for (const { userId, firstName, lastName, role, left, manager } of COMPANY) {
+for (const { userId, firstName, lastName, role, left, directManager } of COMPANY) {
   connecteam.addUser({
     userId,
     firstName,
@@ -18,7 +18,7 @@ for (const { userId, firstName, lastName, role, left, manager } of COMPANY) {
     // In the API an Admin is a `manager`: docs/research/admin-usertype-and-direct-manager.md.
     ...(role ? { userType: role === "owner" ? "owner" : "manager" } : {}),
     ...(left ? { isArchived: true } : {}),
-    ...(manager ? { directManager: COMPANY.find((p) => p.firstName === manager)!.userId } : {}),
+    ...(directManager ? { directManager: person(directManager).userId } : {}),
   });
 }
 
@@ -31,7 +31,7 @@ export default {
     const { pathname } = new URL(request.url);
     // For the story: every message the pretend Connecteam was asked to send.
     if (pathname === MESSAGES_PATH) return Response.json({ dms: connecteam.dms, posts: connecteam.posts });
-    // For the story: someone sends a form. The app hears of it only by webhook, or by asking.
+    // For the story: someone sends the Compliance Form. The app hears of it only by webhook, or by asking.
     if (pathname === SUBMIT_PATH) {
       connecteam.submit(await request.json<FakeSubmission>());
       return new Response();
