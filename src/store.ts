@@ -351,7 +351,7 @@ export class WorkList {
    *   clock-out doesn't bring back a deleted Shift. Each statement that could
    *   bring it back checks this itself, so a delete landing meanwhile is seen.
    * - If its Shift is folded into another between the lookup and the save,
-   *   nothing is saved and the lookup runs again (#173).
+   *   the segment isn't saved and the lookup runs again (#173).
    * - A Shift no check was made for (`open`, `grace` or `too_late`) takes its times from its
    *   segments and breaks, and once it has an end, its Grace Period is timed
    *   from that end. An edit before the check moves the Grace Period with it.
@@ -373,7 +373,7 @@ export class WorkList {
     await this.#joinAcrossBreaks(w.userId, graceSeconds, opts.now);
   }
 
-  /** Look up a segment's Shift and save it there. `false`, saving nothing, when that stopped being its Shift in between. */
+  /** Look up a segment's Shift and save it there. `false`, with the segment not saved, when that stopped being its Shift in between. */
   async #saveSegment(w: SegmentWrite, opts: { formIds: number[]; graceSeconds: number; now: number }): Promise<boolean> {
     const a = w.activity;
     const known = await this.db

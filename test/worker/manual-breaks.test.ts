@@ -537,7 +537,15 @@ describe("a segment saved at the same moment as its Shift is joined to another a
       await segment("clock_out", "ta-2", BACK, END);
       await racing(editAfternoon, morning);
     },
-    async "its first delivery"() {
+    async "an edit landing during the join"() {
+      await segment("clock_out", "ta-2", BACK, END);
+      h.beforeFold = async () => {
+        await editAfternoon();
+      };
+      await morning();
+      expect(h.beforeFold).toBeNull();
+    },
+    async "an edit overtaken by its first delivery"() {
       await racing(editAfternoon, async () => {
         await segment("clock_out", "ta-2", BACK, END);
         await morning();
