@@ -778,6 +778,18 @@ export class WorkList {
     return r.state === "claimed" && r.claimed_at <= now - STUCK_CLAIM_SECONDS ? "stuck" : r.state;
   }
 
+  /**
+   * Whether anyone has been sent this Shift's Escalation: `unconfirmed` when
+   * the only sends got no answer, so it may have gone out; `null` for no one.
+   */
+  async escalationSent(shiftId: string): Promise<"sent" | "unconfirmed" | null> {
+    const r = await this.db
+      .prepare("SELECT MAX(state = 'done') AS sent FROM send_claims WHERE shift_id = ? AND claim_key LIKE 'escalation:%'")
+      .bind(shiftId)
+      .first<{ sent: number | null }>();
+    return r?.sent == null ? null : r.sent === 1 ? "sent" : "unconfirmed";
+  }
+
   /** A send failed: drop its claim so a later run can try again. */
   async releaseSend(claimKey: string): Promise<void> {
     await this.db.prepare("DELETE FROM send_claims WHERE claim_key = ? AND state = 'claimed'").bind(claimKey).run();
@@ -847,8 +859,8 @@ export class WorkList {
   }
 
   /**
-   * Every Escalation went out, or the ones still owed were given up on (#33,
-   * recorded with them): nothing more is due for this Shift itself. Its open
+   * Every Escalation went out, or the ones still owed were given up on (#33),
+   * or there was nobody to send it to (#152), recorded with it: nothing more is due for this Shift itself. Its open
    * Reminder Task is re-checked hourly from now on.
    */
   async markEscalated(shiftId: string, now: number, undelivered: Undelivered | null = null): Promise<void> {

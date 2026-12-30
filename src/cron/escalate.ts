@@ -90,8 +90,9 @@ export function waitForNextRun(sentOne: boolean, deps: DueStepDeps): boolean {
 
 /**
  * Check for a submission once more, then read who gets the Escalation and
- * what it names. Returns the step's result instead when it stops here: a
- * submission was credited, or a call failed (retried with backoff).
+ * what it names, noting when someone does (it ends the no-recipients alert,
+ * #152). Returns the step's result instead when it stops here: a submission
+ * was credited, or a call failed (retried with backoff).
  */
 export async function prepare(shift: ShiftRow, deps: DueStepDeps, reads: Reads = {}): Promise<Prepared | { result: StepResult }> {
   const { store, ct, settings, now } = deps;
@@ -196,8 +197,12 @@ export async function finish(p: Prepared, deps: DueStepDeps): Promise<StepResult
   if (tally.failed) return retry(shift, deps, { step: "escalation", owed: tally.owed, status: tally.failed.status }, p.giveUp);
   if (tally.busy > 0) return skip(shift, deps);
   if (p.recipients.length === 0) {
-    // Nobody to send it to, now or on a retry: the client is told instead (#152).
-    await deps.store.markEscalated(shift.id, deps.now, p.missed("skipped", null, "recipients"));
+    // Nobody to send it to, now or on a retry: the client is told instead
+    // (#152), unless an earlier try reached, or may have reached, someone since gone.
+    const earlier = await deps.store.escalationSent(shift.id);
+    const missed =
+      earlier === "sent" ? null : earlier === "unconfirmed" ? p.missed("unconfirmed", null) : p.missed("skipped", null, "recipients");
+    await deps.store.markEscalated(shift.id, deps.now, missed);
     return "escalated";
   }
   await deps.store.markEscalated(shift.id, deps.now, tally.stuck > 0 ? p.missed("unconfirmed", null) : null);

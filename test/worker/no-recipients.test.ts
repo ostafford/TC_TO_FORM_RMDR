@@ -130,6 +130,34 @@ describe("an Escalation with no recipients", () => {
   });
 });
 
+describe("an Escalation whose recipients all go before a retry", () => {
+  const DMS = "/chat/v1/conversations/privateMessage/";
+  const OWNER: FakeUser = { userId: 10, firstName: "Olive", lastName: "Owner", userType: "owner" };
+  const EXCLUDE_ALL = { EXCLUDED_ADMIN_IDS: `${OWNER.userId},${ADMIN.userId}` };
+
+  it("isn't reported when one of them already got it", async () => {
+    setUp({ EXCLUDED_ADMIN_IDS: "" });
+    h.ct.addUser({ ...OWNER });
+    await reminded(JORDAN);
+    h.ct.failNext("POST", `${DMS}${OWNER.userId}`, 503);
+    await h.tick(ESCALATE);
+    expect(escalatedTo()).toEqual([ADMIN.userId]);
+    h.configure(EXCLUDE_ALL);
+    for (let m = 1; m <= 5; m++) await h.tick(ESCALATE + m * MINUTE);
+    expect(posts()).toEqual([]);
+  });
+
+  it("is listed as unconfirmed, not as not escalated, when a send got no answer", async () => {
+    setUp({ EXCLUDED_ADMIN_IDS: "" });
+    await reminded(JORDAN);
+    h.ct.failNext("POST", `${DMS}${ADMIN.userId}`, null);
+    await h.tick(ESCALATE);
+    h.configure(EXCLUDE_ALL);
+    for (let m = 1; m <= 15; m++) await h.tick(ESCALATE + m * MINUTE);
+    expect(posts()).toEqual([expect.stringContaining("Unconfirmed: 1 escalation (Jordan Lee)\n")]);
+  });
+});
+
 describe("the all clear", () => {
   it("follows the next Escalation with a recipient, listing who wasn't escalated to follow up by hand", async () => {
     await missed(JORDAN);
