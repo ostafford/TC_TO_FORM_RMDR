@@ -54,6 +54,7 @@ back. To count them: `grep -c '^- \[' docs/agents/lessons.md`.
 
 ## The list
 
+- [database] After adding a column to `shifts`, check what `#joinAcrossBreaks` in `src/store.ts` should carry over: it deletes the folded Shift's row, and its values with it. A restored Shift with a manual break lost when it was restored. (#162, 2026-12-30)
 - [timing] After guarding against two events arriving in one order, check the opposite order too. A late edit after a delete was fixed first, and a late delete after an edit still removed the Shift. (#151, #155, 2026-12-30)
 - [timing] Before reporting that something wasn't sent, check what an earlier try already sent. A retry with nobody left to message looked the same as having nobody to message at all. (#152, 2026-12-30)
 - [timing] [database] Put a check that guards a write inside the write's own SQL, or save what it depends on first. A delivery handled at the same moment slipped in between the lookup and the delete. `beforeDelete` in `test/worker/harness.ts` sets this up in a test. (#151, 2026-12-30)

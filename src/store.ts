@@ -483,11 +483,15 @@ export class WorkList {
       if (!pair) return;
       await this.db.batch([
         this.db.prepare("UPDATE shift_segments SET shift_id = ? WHERE shift_id = ?").bind(pair.keep, pair.fold),
-        // The folded Shift may carry the Scheduled Shift's id the kept one lacks (#24).
+        // The folded Shift may carry what the kept one lacks: the Scheduled
+        // Shift's id (#24), or when it was restored (#162).
         this.db
           .prepare(
-            `UPDATE shifts SET scheduler_shift_id = COALESCE(scheduler_shift_id, (SELECT scheduler_shift_id FROM shifts WHERE id = ?1))
-             WHERE id = ?2`,
+            `UPDATE shifts SET
+               scheduler_shift_id = COALESCE(shifts.scheduler_shift_id, f.scheduler_shift_id),
+               restored_at = MAX(COALESCE(shifts.restored_at, f.restored_at), COALESCE(f.restored_at, shifts.restored_at))
+             FROM (SELECT scheduler_shift_id, restored_at FROM shifts WHERE id = ?1) AS f
+             WHERE shifts.id = ?2`,
           )
           .bind(pair.fold, pair.keep),
         this.db.prepare("DELETE FROM shifts WHERE id = ?").bind(pair.fold),

@@ -25,7 +25,7 @@ A planned shift on the client's Connecteam schedule, with a planned start and en
 _Avoid_: plain "shift" when meaning the schedule
 
 **Grace Period**:
-The configurable wait after a Shift ends before checking for a submission. A submission counts if it arrives between the Shift's first clock-in and the end of the Grace Period. A Shift ends at its last clock-out, or at the end of a break it never resumes from; a Shift still open (including one on a break) after its **Scheduled Shift**'s planned end is treated as ending then. An open Shift with no Scheduled Shift waits for the real clock-out.
+The configurable wait after a Shift ends before checking for a submission. A submission counts if it arrives between the Shift's first clock-in and the end of the Grace Period, or for a Shift deleted and restored after that, by the time it was restored. A Shift ends at its last clock-out, or at the end of a break it never resumes from; a Shift still open (including one on a break) after its **Scheduled Shift**'s planned end is treated as ending then. An open Shift with no Scheduled Shift waits for the real clock-out.
 
 **Shift Entry**:
 Connecteam's own field an employee can be made to fill in before clocking out (e.g. "Completed the form? Confirmed"). It is only the employee's word, not a Compliance Form submission, and this integration ignores it.
@@ -78,7 +78,7 @@ _Avoid_: admin channel
 - A **Missed Form** produces one **Reminder**, an optional **Reminder Task**, and at most one **Escalation**
 - A submission made after the **Reminder** but before the **Escalation** cancels the Escalation and closes the **Reminder Task**
 - A submission is credited to the **Shift** its **Shift Date Question** names; failing that (no such question, or no matching Shift still needing a form), to the Shift it was made during or within the Grace Period of; failing that, to the user's oldest outstanding **Missed Form**
-- A **Shift** deleted, then restored after its **Grace Period**, also accepts a submission made up to when it was restored; a Shift the submission was made during, or within the Grace Period of, still comes first
+- A **Shift** deleted, then restored after its **Grace Period**, is a **Missed Form** only if nothing was submitted by the time it was restored either. A submission made in between is credited to it last, as to an outstanding Missed Form
 - Every user who clocks in is covered; there is no narrowing by group or time clock
 - A **Shift** first known of more than 24 hours after it ended (e.g. one an **Admin** adds for a past day) is not checked: no **Reminder**, no **Escalation**
 - Editing a **Shift** already checked (new times, or a break added that splits it into new **Shift Segments**) does not start a second check

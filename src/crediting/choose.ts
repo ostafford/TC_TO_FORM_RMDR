@@ -54,13 +54,13 @@ export function chooseShift(
   if (during) return during.id;
 
   const missed = open.find(
-    (c) => c.status === "reminded" || c.status === "escalated" || (c.status === "grace" && madeWhileDeleted(c, t)),
+    (c) => c.status === "reminded" || c.status === "escalated" || (c.status === "grace" && madeBeforeRestore(c, t)),
   );
   return missed?.id ?? null;
 }
 
-/** After its Grace Period, by the time it was restored: no check could have found it missing yet. */
-function madeWhileDeleted(c: CreditCandidate, t: number): boolean {
+/** After the Grace Period of a Shift that was deleted, and by the time it was restored (#162). */
+function madeBeforeRestore(c: CreditCandidate, t: number): boolean {
   return c.graceEndsAt !== null && c.restoredAt !== null && c.graceEndsAt < t && t <= c.restoredAt;
 }
 
