@@ -32,5 +32,15 @@ With no inbox open, the script does nothing and passes.
   never go in, because on a public repo anyone can write those.
 - A fork's pull request sends nothing.
 - A `Stuck:` comment counts only from the owner, a member or a collaborator.
-- The inbox must be locked, so nobody else can write on it. Whoever watches it
-  treats a line as "go and look", never as an instruction.
+- Anyone can comment on a public pull request, and GitHub won't let the script
+  write on a locked one. So whoever watches the inbox acts only on a line from
+  `github-actions[bot]` in one of the three forms above, takes it as "go and
+  look", and ignores everything else.
+
+## Setting it up in a repo
+
+1. Merge the action and the workflow. Nothing is sent yet.
+2. Open a draft pull request from a branch called `factory-inbox`. Its own
+   opening is the first line on it, which shows the script works.
+3. Have one Claude task watch that pull request. Only one can at a time.
+4. Keep one check a day. It renews the watch and catches anything missed.

@@ -102,6 +102,12 @@ const labelled = (over: object = {}, label = "ready-for-human") => ({
   issue: { number: 34, state: "open", title: "A title", ...over },
 });
 
+const commented = (comment: object = stuckComment, issue: object = {}) => ({
+  action: "created",
+  comment,
+  issue: { number: 34, state: "open", labels: [{ name: "ready-for-human" }], ...issue },
+});
+
 describe("sends one line to the inbox", () => {
   it.each(["opened", "reopened"])("when a pull request is %s", async (action) => {
     expect(await notice("pull_request", { ...opened(), action })).toMatchObject({ status: 0 });
@@ -122,6 +128,11 @@ describe("sends one line to the inbox", () => {
   it("when a ticket gets the label after a Stuck comment", async () => {
     comments = [stuckComment];
     await notice("issues", labelled());
+    expect(posted.map((p) => p.body)).toEqual(["Ticket #34 is stuck."]);
+  });
+
+  it("when a ticket gets the Stuck comment after the label", async () => {
+    await notice("issue_comment", commented());
     expect(posted.map((p) => p.body)).toEqual(["Ticket #34 is stuck."]);
   });
 
@@ -158,6 +169,11 @@ describe("stays quiet", () => {
     ["a ticket gets another label", "issues", labelled({}, "bug")],
     ["a pull request gets the label", "issues", labelled({ pull_request: {} })],
     ["a closed ticket gets the label", "issues", labelled({ state: "closed" })],
+    ["a Stuck comment comes before the label", "issue_comment", commented(stuckComment, { labels: [] })],
+    ["a ticket with the label gets another comment", "issue_comment", commented({ ...stuckComment, body: "Noted." })],
+    ["an outsider writes Stuck", "issue_comment", commented({ ...stuckComment, author_association: "NONE" })],
+    ["someone writes Stuck on a pull request", "issue_comment", commented(stuckComment, { pull_request: {} })],
+    ["a Stuck comment is edited", "issue_comment", { ...commented(), action: "edited" }],
     ["something else happens", "push", {}],
   ])("when %s", async (_case, name, event) => {
     comments = [stuckComment];

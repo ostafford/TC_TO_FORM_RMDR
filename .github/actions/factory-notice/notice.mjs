@@ -33,10 +33,13 @@ function commit(value) {
   return value.slice(0, 7);
 }
 
+const saysStuck = (c) => TRUSTED.includes(c.author_association) && STUCK.test(c.body ?? "");
+const canBeStuck = (issue) => !issue.pull_request && issue.state === "open";
+
 async function hasStuckComment(issue) {
   for (let page = 1; ; page++) {
     const comments = await github(`/issues/${issue}/comments?per_page=100&page=${page}`);
-    if (comments.some((c) => TRUSTED.includes(c.author_association) && STUCK.test(c.body ?? ""))) return true;
+    if (comments.some(saysStuck)) return true;
     if (comments.length < 100) return false;
   }
 }
@@ -56,11 +59,17 @@ async function news(name, event) {
       (pr) => `Tests failed on pull request #${number(pr.number)}, commit ${commit(run.head_sha)}.`,
     );
   }
+  // Two events, so a stuck ticket shows whether its label or its comment comes last.
   if (name === "issues") {
     const { issue, label } = event;
-    if (event.action !== "labeled" || label?.name !== input("stuck-label")) return [];
-    if (issue.pull_request || issue.state !== "open") return [];
+    if (event.action !== "labeled" || label?.name !== input("stuck-label") || !canBeStuck(issue)) return [];
     return (await hasStuckComment(number(issue.number))) ? [`Ticket #${issue.number} is stuck.`] : [];
+  }
+  if (name === "issue_comment") {
+    const { issue, comment } = event;
+    if (event.action !== "created" || !saysStuck(comment) || !canBeStuck(issue)) return [];
+    if (!issue.labels.some((label) => label.name === input("stuck-label"))) return [];
+    return [`Ticket #${number(issue.number)} is stuck.`];
   }
   return [];
 }
