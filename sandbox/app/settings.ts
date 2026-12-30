@@ -20,7 +20,7 @@ export const SETTINGS = {
 /** Each database binding and its id in ./wrangler.jsonc. */
 export const DATABASES = { DB: "sandbox-only" };
 
-/** What the pretend Connecteam in ./worker.ts holds: the messages sent and the forms. GET reads it, and PUT adds it to a new one. */
+/** What the pretend Connecteam in ./worker.ts holds: the messages sent and the Compliance Form submissions. GET reads it, and PUT adds it to a new one. */
 export const CONNECTEAM_PATH = "/sandbox/connecteam";
 
 /** Where the story has someone send the Compliance Form to the pretend Connecteam, in ./worker.ts. */

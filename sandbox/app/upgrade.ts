@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { checkOut } from "../shared/checkout.js";
 import type { Sandbox } from "../shared/start.js";
 import { command, CONFIG } from "./command.js";
-import { migrate, migrateLive, readMigrations } from "./database.js";
+import { migrate, migrateAndCompare, readMigrations } from "./database.js";
 import { LIVE_COMMIT } from "./live.js";
 import { CONNECTEAM_PATH } from "./settings.js";
 import { playCompany } from "./story.js";
@@ -28,7 +28,11 @@ function liveApp(into: string) {
   return { configPath: join(into, "sandbox/app/wrangler.jsonc"), migrations: join(into, "migrations") };
 }
 
-/** Swap the app. The pretend Connecteam is inside it, so what it holds is carried over: the real one wouldn't forget. */
+/**
+ * Swap the app. The pretend Connecteam is inside it, so its messages and
+ * submissions are carried over: the real one wouldn't forget. Reminder Tasks
+ * aren't, as the sandbox has them off.
+ */
 async function takeOver(sandbox: Sandbox, configPath: string): Promise<void> {
   const held = await (await sandbox.fetch(CONNECTEAM_PATH)).text();
   await sandbox.swap(configPath);
@@ -51,7 +55,7 @@ await command(async (sandbox, say) => {
       {
         at: "10:00 PM",
         what: waiting.length ? `The new migration${waiting.length > 1 ? "s run" : " runs"}: ${waiting.map((m) => m.name).join(", ")}` : "No new migration is waiting",
-        run: () => migrateLive(sandbox, waiting),
+        run: () => migrateAndCompare(sandbox, waiting),
       },
       { at: "10:00 PM", what: `The live app carries on, on the ${waiting.length ? "changed" : "same"} database` },
       { at: "10:05 PM", what: "The new app takes over", run: () => takeOver(sandbox, CONFIG) },

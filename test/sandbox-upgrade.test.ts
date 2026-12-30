@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { migrate, migrateLive, readMigrations } from "../sandbox/app/database.js";
+import { migrate, migrateAndCompare, readMigrations } from "../sandbox/app/database.js";
 import { DATABASES, SETTINGS } from "../sandbox/app/settings.js";
 import { startSandbox } from "../sandbox/shared/start.js";
 import { replaceIn, runInCopy } from "./sandbox-copy.js";
@@ -59,7 +59,7 @@ it("goes live with no migration waiting", { timeout: 30_000 }, async () => {
   const sandbox = await startSandbox({ configPath: fileURLToPath(new URL("../sandbox/app/wrangler.jsonc", import.meta.url)), settings: SETTINGS, databases: DATABASES });
   try {
     await migrate(sandbox, await readMigrations());
-    const lines = await migrateLive(sandbox, []);
+    const lines = await migrateAndCompare(sandbox, []);
     expect(lines.join("\n")).toMatch(/^shifts +0 records before, 0 after$/m);
   } finally {
     await sandbox.stop();

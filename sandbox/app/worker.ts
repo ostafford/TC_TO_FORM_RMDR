@@ -29,7 +29,7 @@ export default {
   ...app,
   async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
-    // For the story: every message the pretend Connecteam was asked to send, and the forms it has.
+    // For the story: every message the pretend Connecteam was asked to send, and the Compliance Form submissions it has.
     if (pathname === CONNECTEAM_PATH) {
       const { dms, posts, submissions } = connecteam;
       if (request.method !== "PUT") return Response.json({ dms, posts, submissions });

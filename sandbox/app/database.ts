@@ -21,7 +21,7 @@ export async function migrate(sandbox: Sandbox, migrations: Migration[]): Promis
 }
 
 /** Run these on a database in use. Says how many records each table had before and after, and throws if one lost any or had a value changed. */
-export async function migrateLive(sandbox: Sandbox, migrations: Migration[]): Promise<string[]> {
+export async function migrateAndCompare(sandbox: Sandbox, migrations: Migration[]): Promise<string[]> {
   const db = await sandbox.database("DB");
   const before = await readRecords(db);
   await migrate(sandbox, migrations);

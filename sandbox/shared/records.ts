@@ -1,4 +1,4 @@
-/** Compares what's in a database before and after a change to it, such as its migrations. */
+/** Compares what's in a database before and after a change to it. */
 import type { Sandbox } from "./start.js";
 
 type Database = Awaited<ReturnType<Sandbox["database"]>>;
@@ -14,8 +14,8 @@ export async function readRecords(db: Database): Promise<Records> {
   const { results: tables } = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all<{ name: string }>();
   const all: Records = new Map();
   for (const { name: table } of tables) {
-    // SQLite's, Cloudflare's, and Wrangler's list of the migrations that ran.
-    if (/^(sqlite_|_cf_|d1_migrations$)/.test(table)) continue;
+    // SQLite's own, and Cloudflare's.
+    if (/^(sqlite_|_cf_)/.test(table)) continue;
     const { results: info } = await db.prepare(`PRAGMA table_info(${name(table)})`).all<{ name: string }>();
     const columns = info.map((c) => c.name);
     const values = columns.map((c, i) => `quote(${name(c)}) AS c${i}`).join(", ");

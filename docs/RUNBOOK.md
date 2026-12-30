@@ -121,6 +121,15 @@ stores a changed key on the Worker, and moves the form or
 task board webhook when that changed. On a no, `.dev.vars` goes back as it
 was.
 
+**At each go-live:**
+
+1. Before it, run `npm run sandbox:upgrade`. It goes live from the live commit to
+   the code you have checked out, on made-up data, and stops with an error if the new
+   migrations lose a record or change a value.
+2. After it, put the commit you deployed (`git rev-parse HEAD`) in
+   [`sandbox/app/live.ts`](../sandbox/app/live.ts), through a pull request.
+   Otherwise the next rehearsal starts from the wrong app.
+
 By hand: change the value in `.dev.vars`, then:
 
 ```bash
@@ -132,15 +141,6 @@ Always in that order: a release's code expects its own migrations applied.
 Deployed first, it can answer every webhook with a 500 until they are (0014,
 #81, adds a column each delivery is recorded with), and Connecteam retries a
 delivery at most 3 times before it's lost.
-
-**At each go-live:**
-
-1. Before it, run `npm run sandbox:upgrade`. It goes live from the live commit to
-   the code you have checked out, on made-up data, and stops with an error if the new
-   migrations lose a record or change a value.
-2. After it, put the commit you deployed (`git rev-parse HEAD`) in
-   [`sandbox/app/live.ts`](../sandbox/app/live.ts), through a pull request.
-   Otherwise the next rehearsal starts from the wrong app.
 
 **Before archiving the current Compliance Form**, run
 `npm run setup -- --step form`, choose the new form and apply the change. Only
