@@ -22,6 +22,8 @@ export interface ShiftRow {
   endAt: number | null;
   formIds: number[];
   graceEndsAt: number | null;
+  /** When it was last restored after a delete, or `null` (#162). */
+  restoredAt: number | null;
   status: ShiftStatus;
   /** `null` before the Reminder, and when it was given up on (#33): never sent, or unconfirmed. */
   remindedAt: number | null;
@@ -349,8 +351,11 @@ export class WorkList {
         ),
       // A saved record means the Shift exists again, if a delete no newer than it got there first.
       this.db
-        .prepare(`UPDATE shifts SET deleted_at = NULL WHERE id = ?1 AND ${NOT_DELETED_SINCE("?2", "?3")}`)
-        .bind(shiftId, a.id, eventAt),
+        .prepare(
+          `UPDATE shifts SET deleted_at = NULL, restored_at = ?4
+           WHERE id = ?1 AND deleted_at IS NOT NULL AND ${NOT_DELETED_SINCE("?2", "?3")}`,
+        )
+        .bind(shiftId, a.id, eventAt, opts.now),
       // A later segment can carry the Scheduled Shift's id the first didn't (#24).
       this.db
         .prepare(
@@ -714,7 +719,7 @@ export class WorkList {
   async creditCandidates(userId: number): Promise<CreditCandidate[]> {
     const rows = await this.db
       .prepare(
-        `SELECT id, start_at, start_tz, grace_ends_at, status, form_ids FROM shifts
+        `SELECT id, start_at, start_tz, grace_ends_at, restored_at, status, form_ids FROM shifts
          WHERE user_id = ? AND status IN (${NEEDS_FORM}) AND deleted_at IS NULL AND credited_submission_id IS NULL`,
       )
       .bind(userId)
@@ -724,6 +729,7 @@ export class WorkList {
       startAt: Number(r.start_at),
       startTz: String(r.start_tz),
       graceEndsAt: r.grace_ends_at === null ? null : Number(r.grace_ends_at),
+      restoredAt: r.restored_at === null ? null : Number(r.restored_at),
       status: r.status as CreditCandidate["status"],
       formIds: JSON.parse(String(r.form_ids)) as number[],
     }));
@@ -1559,6 +1565,7 @@ function toShift(r: Record<string, unknown>): ShiftRow {
     endAt: r.end_at === null ? null : Number(r.end_at),
     formIds: JSON.parse(String(r.form_ids)) as number[],
     graceEndsAt: r.grace_ends_at === null ? null : Number(r.grace_ends_at),
+    restoredAt: r.restored_at === null ? null : Number(r.restored_at),
     status: r.status as ShiftStatus,
     remindedAt: r.reminded_at === null || r.reminded_at === undefined ? null : Number(r.reminded_at),
     attempts: Number(r.attempts ?? 0),

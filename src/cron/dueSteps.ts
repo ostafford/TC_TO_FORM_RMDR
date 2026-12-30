@@ -149,7 +149,9 @@ async function endOfGracePeriod(shift: ShiftRow, deps: DueStepDeps): Promise<Ste
     return "given_up" as const;
   };
 
-  const submitted = await checkSubmitted(shift, shift.graceEndsAt, "submission_check", deps, giveUp("failed"));
+  // Restored after its Grace Period: what was submitted while it was deleted counts too (#162).
+  const until = Math.max(shift.graceEndsAt, shift.restoredAt ?? 0);
+  const submitted = await checkSubmitted(shift, until, "submission_check", deps, giveUp("failed"));
   if (submitted) return submitted;
 
   // A Missed Form. Read what the Reminder names before claiming the send.

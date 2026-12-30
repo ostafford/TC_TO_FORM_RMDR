@@ -78,6 +78,7 @@ _Avoid_: admin channel
 - A **Missed Form** produces one **Reminder**, an optional **Reminder Task**, and at most one **Escalation**
 - A submission made after the **Reminder** but before the **Escalation** cancels the Escalation and closes the **Reminder Task**
 - A submission is credited to the **Shift** its **Shift Date Question** names; failing that (no such question, or no matching Shift still needing a form), to the Shift it was made during or within the Grace Period of; failing that, to the user's oldest outstanding **Missed Form**
+- A **Shift** deleted, then restored after its **Grace Period**, also accepts a submission made up to when it was restored; a Shift the submission was made during, or within the Grace Period of, still comes first
 - Every user who clocks in is covered; there is no narrowing by group or time clock
 - A **Shift** first known of more than 24 hours after it ended (e.g. one an **Admin** adds for a past day) is not checked: no **Reminder**, no **Escalation**
 - Editing a **Shift** already checked (new times, or a break added that splits it into new **Shift Segments**) does not start a second check

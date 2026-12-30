@@ -4,7 +4,8 @@
  *  1. the Shift on the date the Shift Date Question names, if one is
  *     configured and a Shift on that date still needs a form;
  *  2. the Shift the submission was made during, or within the Grace Period of;
- *  3. the user's oldest outstanding Missed Form.
+ *  3. the user's oldest outstanding Missed Form. A Shift restored after its
+ *     Grace Period is one for a submission made while it was deleted (#162).
  * A date matching no Shift that needs a form falls back to 2, then 3. Pure, so
  * the order is tested without a Worker.
  */
@@ -17,6 +18,8 @@ export interface CreditCandidate {
   startTz: string;
   /** The end of the Grace Period; `null` while the Shift is open. */
   graceEndsAt: number | null;
+  /** When it was last restored after a delete, or `null`. */
+  restoredAt: number | null;
   status: "open" | "grace" | "reminded" | "escalated";
   /** The form ids that count for this Shift (#17). */
   formIds: number[];
@@ -50,8 +53,15 @@ export function chooseShift(
   const during = open.find((c) => c.startAt <= t && (c.graceEndsAt === null || t <= c.graceEndsAt));
   if (during) return during.id;
 
-  const missed = open.find((c) => c.status === "reminded" || c.status === "escalated");
+  const missed = open.find(
+    (c) => c.status === "reminded" || c.status === "escalated" || (c.status === "grace" && madeWhileDeleted(c, t)),
+  );
   return missed?.id ?? null;
+}
+
+/** After its Grace Period, by the time it was restored: no check could have found it missing yet. */
+function madeWhileDeleted(c: CreditCandidate, t: number): boolean {
+  return c.graceEndsAt !== null && c.restoredAt !== null && c.graceEndsAt < t && t <= c.restoredAt;
 }
 
 /** The Shift Date Question's answer as "YYYY-MM-DD", or `null` when it wasn't answered with a date. */
