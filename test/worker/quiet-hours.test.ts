@@ -87,6 +87,25 @@ describe("Quiet Hours", () => {
     expect(escalations()).toHaveLength(3);
   });
 
+  it("end with the Compliance Form gone: one check finds it, and the Summary waits whole until it's back (#150)", async () => {
+    await reminded(JORDAN);
+    await reminded(AVERY, 30 * MINUTE);
+    await h.tick(ESCALATE);
+    await h.tick(ESCALATE + 30 * MINUTE);
+    h.ct.forms.delete(FORM_ID);
+    const checks = () => h.ct.callsTo("GET", `/forms/v1/forms/${FORM_ID}/form-submissions`).length;
+    const before = checks();
+    await h.tick(MORNING);
+    await h.tick(MORNING + MINUTE);
+    expect(checks()).toBe(before + 1);
+    expect(escalations()).toEqual([]);
+    expect(h.ct.posts.map((p) => p.text)).toEqual([expect.stringContaining("ALERT · FORM NOT FOUND")]);
+
+    h.ct.addForm(FORM_ID, "Daily Safety Checklist");
+    await h.tick(MORNING + 15 * MINUTE);
+    expect(to(ADMIN.userId)).toEqual([expect.stringMatching(/^MISSING COMPLIANCE FORMS \(2\)\n/)]);
+  });
+
   it("combine everything held for a recipient; a direct manager gets only their own people", async () => {
     await reminded(JORDAN);
     await reminded(AVERY, 30 * MINUTE);

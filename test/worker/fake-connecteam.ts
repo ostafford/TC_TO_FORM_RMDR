@@ -2,7 +2,8 @@
  * A fake Connecteam behind the real `ConnecteamClient`. It records every call
  * and answers like the API does: users (by id, or every active user paged),
  * forms, form submissions filtered by user and an inclusive submitted-time
- * window and sorted newest first, DMs, and Quick Tasks (create, a
+ * window and sorted newest first (404 "Form not found" for a missing form, as
+ * live, #150), DMs, and Quick Tasks (create, a
  * full-replace update, delete; 404 for a task that never existed, and a
  * `PUT` on a deleted one answers 200 and changes nothing, as live), and time
  * clocks with their records for the sweep (#32). A scripted reply
@@ -290,6 +291,7 @@ export class FakeConnecteam {
     const subs = path.match(/^\/forms\/v1\/forms\/(\d+)\/form-submissions$/);
     if (method === "GET" && subs) {
       const formId = Number(subs[1]);
+      if (!this.forms.has(formId)) return json(404, { detail: "Form not found" });
       const userIds = (query.userIds ?? "").split(",").filter(Boolean).map(Number);
       const from = query.submittingStartTimestamp === undefined ? -Infinity : Number(query.submittingStartTimestamp);
       const to = query.submittingEndTime === undefined ? Infinity : Number(query.submittingEndTime);

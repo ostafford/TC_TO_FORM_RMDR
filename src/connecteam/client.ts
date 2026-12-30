@@ -68,7 +68,11 @@ export class ConnecteamClient {
   #saw429 = false;
   /** A call came back 401 or 403: Connecteam rejected the API key (#34). */
   keyRejected = false;
-  /** Settings found pointing at something gone this run: a 404 on the Compliance Form, the publisher or the task board (#34). */
+  /**
+   * Settings found pointing at something gone this run (#34): the Compliance
+   * Form (a 404 on it here, or on its submissions in ../crediting/check.ts),
+   * the publisher or the task board.
+   */
   readonly gone = new Set<"form" | "publisher" | "board">();
 
   constructor(cfg: CtClientConfig) {

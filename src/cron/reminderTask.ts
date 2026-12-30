@@ -25,7 +25,7 @@ import { submittedFor } from "../crediting/check.js";
 import { reminderTaskDescription, reminderTaskTitle, tickDm } from "../messages/reminderTask.js";
 import { TASK_LIFETIME_SECONDS, type ReminderTaskRow, type Undelivered } from "../store.js";
 import { LONGEST_WAIT_SECONDS, fullName, retryWait, undelivered } from "./backoff.js";
-import { causedByBlock, held, pausedByKey } from "./blocks.js";
+import { causedByBlock, held, pausedByKey, type HeldStep } from "./blocks.js";
 import type { DueStepDeps } from "./dueSteps.js";
 
 /** The most Reminder Tasks one run takes. */
@@ -60,7 +60,7 @@ export async function runTaskSteps(deps: DueStepDeps): Promise<Record<TaskStepRe
     held: 0,
   };
   // Steps held by a block (#34) aren't taken, so they can't crowd out the rest.
-  const take = { creates: !held(deps, "task_create"), ticks: !held(deps, "tick") };
+  const take = { creates: !held(deps, "task_create"), ticks: !held(deps, "tick"), rechecks: !held(deps, "recheck") };
   const skipAll = deps.ct.stopped() || pausedByKey(deps);
   for (const task of skipAll ? [] : await deps.store.takeDueTasks(deps.now, TASK_BATCH, take)) {
     // Stopped for the minute (#31), or the key rejected (#34): hand it back for the next run.
@@ -70,7 +70,7 @@ export async function runTaskSteps(deps: DueStepDeps): Promise<Record<TaskStepRe
       continue;
     }
     // A block found mid-run.
-    const step = task.task === null ? "task_create" : task.tick === "ticked" ? "tick" : null;
+    const step = heldStep(task, deps.now);
     if (step && held(deps, step)) {
       await deps.store.releaseTask(task.shiftId);
       counts.held++;
@@ -80,6 +80,15 @@ export async function runTaskSteps(deps: DueStepDeps): Promise<Record<TaskStepRe
     counts[result]++;
   }
   return counts;
+}
+
+/** The step this task is due that a block can hold (#34), or `null` for a close or delete, which none does but the key. */
+function heldStep(row: ReminderTaskRow, now: number): HeldStep | null {
+  if (row.task === null) return "task_create";
+  if (row.tick === "ticked") return "tick";
+  const { shift } = row;
+  const open = !shift.deleted && shift.endAt !== null && now < shift.endAt + TASK_LIFETIME_SECONDS;
+  return open && shift.status === "escalated" ? "recheck" : null;
 }
 
 async function create(row: ReminderTaskRow, deps: DueStepDeps): Promise<TaskStepResult> {

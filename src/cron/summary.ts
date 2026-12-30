@@ -12,6 +12,7 @@
  * that fails is retried with backoff (#33), only to those still owed.
  */
 import { escalationSummaries } from "../messages/escalation.js";
+import { held } from "./blocks.js";
 import type { DueStepDeps } from "./dueSteps.js";
 import { claim, finish, prepare, quietUntil, settle, waitForNextRun, type Prepared, type Reads } from "./escalate.js";
 import type { StepResult } from "./steps.js";
@@ -33,6 +34,12 @@ export async function runSummaries(deps: DueStepDeps): Promise<Partial<Record<St
       count("deferred");
       continue;
     }
+    // A block found mid-run (#34).
+    if (held(deps, "shift")) {
+      await deps.store.release(shift.id);
+      count("held");
+      continue;
+    }
     const p = await prepare(shift, deps, reads);
     if ("recipients" in p) ready.push(p);
     else count(p.result);
@@ -43,9 +50,9 @@ export async function runSummaries(deps: DueStepDeps): Promise<Partial<Record<St
 
   const formName = ready[0]?.formName ?? "";
   let sentOne = false;
-  for (const [recipient, held] of byRecipient) {
+  for (const [recipient, theirs] of byRecipient) {
     const claimed: { p: Prepared; claimKey: string }[] = [];
-    for (const p of held) {
+    for (const p of theirs) {
       if (waitForNextRun(sentOne, deps)) {
         p.tally.busy++;
         continue;
