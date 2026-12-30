@@ -2,13 +2,14 @@
 --
 -- Each finished Shift Segment that was deleted: its times, and the Shift it
 -- belonged to. The Shift's own row can't tell, as its times follow the segments
--- left. A new record covering mostly the same time takes the segment's place,
--- and its row goes. The rest go with their Shift.
+-- left. `taken_by` is the new record that took the segment's place (ADR-0001), so
+-- no other can. The rows go with their Shift.
 CREATE TABLE deleted_segments (
   time_activity_id TEXT PRIMARY KEY,
   shift_id         TEXT NOT NULL REFERENCES shifts (id),
   start_at         INTEGER NOT NULL,
-  end_at           INTEGER NOT NULL
+  end_at           INTEGER NOT NULL,
+  taken_by         TEXT
 );
 
 CREATE INDEX deleted_segments_shift ON deleted_segments (shift_id);

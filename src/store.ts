@@ -91,6 +91,13 @@ const NOT_DELETED_SINCE = (id: string, eventAt: string) =>
  */
 const NOT_EDITED_SINCE = (eventAt: string) => `(${eventAt} IS NULL OR event_at IS NULL OR event_at <= ${eventAt})`;
 
+/** How long the times `start` to `end` overlap a row's; negative when they don't meet. */
+const OVERLAP = (start: string, end: string, row: string) => `(MIN(${row}.end_at, ${end}) - MAX(${row}.start_at, ${start}))`;
+
+/** Whether at least half of the times `start` to `end` fall within a row's (#164). */
+const MOSTLY_WITHIN = (start: string, end: string, row: string) =>
+  `(${OVERLAP(start, end, row)} > 0 AND ${OVERLAP(start, end, row)} * 2 >= ${end} - ${start})`;
+
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
 const MAX_JOINS = 10;
 
@@ -291,7 +298,7 @@ export class WorkList {
    *   So does an unknown id starting inside a Shift already checked: a break an
    *   Admin added later split the record, and nothing announces the break
    *   itself (tested live 2026-10-21, #23). So does one that takes the place
-   *   of a deleted segment ({@link #deletedSegmentLike}, #164).
+   *   of a deleted segment ({@link #takeDeletedPlace}, #164).
    * - A segment resuming from a manual break joins the Shift the break started
    *   from (ADR-0001), whichever arrives first.
    * - The segment's times are saved as sent, so an edit replaces them, unless
@@ -326,8 +333,9 @@ export class WorkList {
       .bind(a.id, w.userId, a.start.timestamp)
       .first<{ id: string; rank: number }>();
     const endAt = a.end?.timestamp ?? null;
-    const replaced = known?.rank === 0 ? null : await this.#deletedSegmentLike(w.userId, a.id, a.start.timestamp, endAt);
-    const shiftId = known?.id ?? replaced?.shiftId ?? a.id;
+    const alreadyRecorded = known?.rank === 0;
+    const restored = alreadyRecorded ? null : await this.#takeDeletedPlace(w, known?.id ?? null);
+    const shiftId = known?.id ?? restored ?? a.id;
     const graceSeconds = opts.gracePeriodMinutes * 60;
     const eventAt = w.eventAt ?? null;
 
@@ -375,44 +383,36 @@ export class WorkList {
            WHERE ${NOT_OLDER("shift_segments")}`,
         )
         .bind(a.id, shiftId, a.start.timestamp, endAt, eventAt),
-      // Its place is taken, so a later record isn't matched to it too (#164).
-      ...(replaced?.shiftId === shiftId
-        ? [
-            this.db
-              .prepare(`DELETE FROM deleted_segments WHERE time_activity_id = ?1 AND ${NOT_DELETED_SINCE("?2", "?3")}`)
-              .bind(replaced.id, a.id, eventAt),
-          ]
-        : []),
       ...this.#refreshTimes(shiftId, graceSeconds),
     ]);
     await this.#joinAcrossBreaks(w.userId, graceSeconds);
   }
 
   /**
-   * The user's deleted Shift Segment that a new record stands in for (#164), or
-   * `null`: the same id, or else the one it overlaps most, by at least half of
-   * the shorter of the two. Less than that is more likely another Shift whose
-   * times run over slightly. A record with no end counts by its clock-in alone.
+   * Give a new record the place of the user's deleted Shift Segment it stands in
+   * for (#164), and return that segment's Shift, or `null` for none: the same
+   * id, or else the one it overlaps most, by at least half of the new record
+   * (ADR-0001). A record with no end counts by its clock-in alone. With
+   * `shiftId`, only that Shift's segments count.
+   *
+   * One statement, so two records handled at the same moment can't take the same
+   * place. The place is marked, not removed, so a retry of the record finds it again.
    */
-  async #deletedSegmentLike(
-    userId: number,
-    id: string,
-    startAt: number,
-    endAt: number | null,
-  ): Promise<{ id: string; shiftId: string } | null> {
+  async #takeDeletedPlace(w: SegmentWrite, shiftId: string | null): Promise<string | null> {
+    const { id, start, end } = w.activity;
     const r = await this.db
       .prepare(
-        `SELECT id, shift_id FROM (
-           SELECT d.time_activity_id AS id, d.shift_id, MIN(d.end_at, ?4) - MAX(d.start_at, ?3) AS overlap,
-             MIN(d.end_at - d.start_at, ?4 - ?3) AS shorter
-           FROM deleted_segments d JOIN shifts s ON s.id = d.shift_id
-           WHERE s.user_id = ?1)
-         WHERE id = ?2 OR (overlap > 0 AND overlap * 2 >= shorter)
-         ORDER BY id = ?2 DESC, overlap DESC LIMIT 1`,
+        `UPDATE deleted_segments SET taken_by = ?2
+         WHERE ${NOT_DELETED_SINCE("?2", "?5")} AND time_activity_id = (
+           SELECT d.time_activity_id FROM deleted_segments d JOIN shifts s ON s.id = d.shift_id
+           WHERE s.user_id = ?1 AND (?6 IS NULL OR s.id = ?6) AND (d.taken_by IS NULL OR d.taken_by = ?2)
+             AND (d.time_activity_id = ?2 OR ${MOSTLY_WITHIN("?3", "?4", "d")})
+           ORDER BY d.taken_by IS NOT NULL DESC, d.time_activity_id = ?2 DESC, ${OVERLAP("?3", "?4", "d")} DESC LIMIT 1)
+         RETURNING shift_id`,
       )
-      .bind(userId, id, startAt, endAt ?? startAt + 1)
-      .first<{ id: string; shift_id: string }>();
-    return r && { id: r.id, shiftId: r.shift_id };
+      .bind(w.userId, id, start.timestamp, end?.timestamp ?? start.timestamp + 1, w.eventAt ?? null, shiftId)
+      .first<{ shift_id: string }>();
+    return r?.shift_id ?? null;
   }
 
   /**
@@ -601,7 +601,8 @@ export class WorkList {
    * removes it checks this itself, so an edit landing meanwhile is kept.
    *
    * A finished segment's times are kept, to recognise it if it's restored as
-   * another record (#164).
+   * another record (#164). If that record is in the Shift already, having
+   * arrived first, the segment's place is taken.
    */
   async deleteSegment(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     const now = opts.now;
@@ -614,8 +615,12 @@ export class WorkList {
     await this.db.batch([
       this.db
         .prepare(
-          `INSERT OR REPLACE INTO deleted_segments (time_activity_id, shift_id, start_at, end_at)
-           SELECT time_activity_id, shift_id, start_at, end_at FROM shift_segments
+          `INSERT OR REPLACE INTO deleted_segments (time_activity_id, shift_id, start_at, end_at, taken_by)
+           SELECT time_activity_id, shift_id, start_at, end_at,
+             (SELECT o.time_activity_id FROM shift_segments o
+              WHERE o.shift_id = shift_segments.shift_id AND o.time_activity_id != ?1
+                AND ${MOSTLY_WITHIN("o.start_at", "COALESCE(o.end_at, o.start_at + 1)", "shift_segments")} LIMIT 1)
+           FROM shift_segments
            WHERE time_activity_id = ?1 AND end_at IS NOT NULL AND ${NOT_EDITED_SINCE("?2")}`,
         )
         .bind(d.timeActivityId, d.eventAt),

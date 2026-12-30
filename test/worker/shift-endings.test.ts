@@ -393,7 +393,7 @@ describe("a Shift restored as a record we don't know (#164)", () => {
       expect(h.ct.dms).toHaveLength(1);
     });
 
-    it("still gets its own Reminder while the deleted one stays deleted", async () => {
+    it("recorded before the deleted one is restored: each gets its own Reminder", async () => {
       await h.webhook(event("clock_out"));
       await remove("ta-1");
       await add("ta-other", { start: END - 5 * MINUTE, end: END + 2 * HOUR }, RESTORED);
@@ -410,6 +410,37 @@ describe("a Shift restored as a record we don't know (#164)", () => {
       await add("ta-second", { start: END + 2 * HOUR, end: END + 4 * HOUR }, END + 5 * HOUR);
       await h.tick(END + 5 * HOUR + MINUTE);
       expect(remindedOf().sort()).toEqual(["Shift: Tue 6 Oct, 7:02 pm – 9:02 pm", "Shift: Tue 6 Oct, 9:00 am – 5:02 pm"]);
+    });
+
+    it("when those two Shifts are added at the same moment", async () => {
+      await h.webhook(event("clock_out", { end: END + 4 * HOUR }));
+      await remove("ta-1", END + 4 * HOUR + MINUTE);
+      await Promise.all([
+        add("ta-first", { start: START, end: END }, END + 5 * HOUR),
+        add("ta-second", { start: END + 2 * HOUR, end: END + 4 * HOUR }, END + 5 * HOUR),
+      ]);
+      await h.tick(END + 5 * HOUR + MINUTE);
+      expect(remindedOf().sort()).toEqual(["Shift: Tue 6 Oct, 7:02 pm – 9:02 pm", "Shift: Tue 6 Oct, 9:00 am – 5:02 pm"]);
+    });
+
+    it("when the first of them arrived before the delete", async () => {
+      await h.webhook(event("clock_out", { end: END + 4 * HOUR }));
+      await add("ta-first", { start: START, end: END + 4 * HOUR }, END + 4 * HOUR + MINUTE);
+      await remove("ta-1", END + 4 * HOUR + 2 * MINUTE);
+      await h.webhook({ ...event("admin_edit", { id: "ta-first" }), eventTimestamp: END + 5 * HOUR });
+      await add("ta-second", { start: END + 2 * HOUR, end: END + 4 * HOUR }, END + 5 * HOUR);
+      await h.tick(END + 5 * HOUR + MINUTE);
+      expect(remindedOf().sort()).toEqual(["Shift: Tue 6 Oct, 7:02 pm – 9:02 pm", "Shift: Tue 6 Oct, 9:00 am – 5:02 pm"]);
+    });
+
+    it("when the deleted one was a stray few minutes of it", async () => {
+      const stray = { start: START + 3 * HOUR, end: START + 3 * HOUR + 2 * MINUTE };
+      await h.webhook(event("clock_out", { id: "ta-stray", ...stray }));
+      await h.tick(stray.end + GRACE);
+      await remove("ta-stray", stray.end + HOUR);
+      await add("ta-day", { start: START, end: END }, END);
+      await h.tick(END + GRACE);
+      expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 12:00 pm – 12:02 pm", "Shift: Tue 6 Oct, 9:00 am – 5:02 pm"]);
     });
   });
 });
