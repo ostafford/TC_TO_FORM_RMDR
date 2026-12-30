@@ -15,6 +15,7 @@
     "dev-vars:restore": "tsx scripts/restore-dev-vars.ts",
     "db:migrate": "tsx scripts/deploy-config.ts --check-live && wrangler d1 migrations apply clock-out-form-reminder --remote --config wrangler.deploy.json",
     "sandbox": "tsx sandbox/app/run.ts",
+    "sandbox:upgrade": "tsx sandbox/app/upgrade.ts",
     "setup": "bash scripts/setup-wizard.sh",
     "check-api-key": "tsx scripts/check-api-key.ts",
     "wizard-helper": "tsx scripts/wizard-helper.ts"

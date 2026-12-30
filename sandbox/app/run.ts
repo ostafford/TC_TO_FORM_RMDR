@@ -1,29 +1,11 @@
 /** `npm run sandbox`: the whole app on made-up data, with nothing real in reach (#175). */
-import { fileURLToPath } from "node:url";
-import { startSandbox, type Sandbox } from "../shared/start.js";
-import { migrate } from "./database.js";
-import { DATABASES, SETTINGS } from "./settings.js";
+import { command } from "./command.js";
+import { migrate, readMigrations } from "./database.js";
 import { playCompany } from "./story.js";
 
-const say = (line: string) => console.log(line);
-
-let sandbox: Sandbox | undefined;
-try {
-  sandbox = await startSandbox({
-    configPath: fileURLToPath(new URL("./wrangler.jsonc", import.meta.url)),
-    settings: SETTINGS,
-    databases: DATABASES,
-  });
-  say("\nSandbox: made-up data and a pretend Connecteam. Nothing real is in reach.");
-  say(`New database, ${await migrate(sandbox)} migrations.\n`);
+await command(async (sandbox, say) => {
+  const migrations = await readMigrations();
+  await migrate(sandbox, migrations);
+  say(`New database, ${migrations.length} migrations.\n`);
   await playCompany(sandbox, say);
-  if (sandbox.blocked.length) throw new Error("The app tried to call something outside the sandbox.");
-  say("\n✓ Everything went as the story says.");
-} catch (e) {
-  process.exitCode = 1;
-  console.error(`\n✗ ${(e as Error).message}`);
-  if (sandbox?.blocked.length) console.error(`  Blocked calls to: ${[...new Set(sandbox.blocked)].join(", ")}`);
-  for (const error of sandbox?.errors ?? []) console.error(`  App error: ${error}`);
-} finally {
-  await sandbox?.stop();
-}
+});

@@ -9,7 +9,8 @@ import type { Clock } from "./clock.js";
 export interface Step {
   at: number;
   what: string;
-  run?(): Promise<void>;
+  /** Any lines it returns are said under `what`. */
+  run?(): Promise<void | string[]>;
 }
 
 /** A message someone should get: at `at`, with each of `words` in it and none of `without`. */
@@ -70,8 +71,14 @@ export async function play(story: Story, { clock, newMessages, show, say }: Stag
     await clock.goTo(now);
     const tell = (what: string) => say(`${show(now).padStart(width)}  ${what}`);
     for (const step of story.steps.filter((s) => s.at === now)) {
-      await step.run?.();
+      let lines: string[] = [];
+      try {
+        lines = (await step.run?.()) ?? [];
+      } catch (e) {
+        throw new Error(`At ${show(now)}, ${(e as Error).message}`, { cause: e });
+      }
       tell(step.what);
+      for (const line of lines.flatMap((l) => quoted(l, margin))) say(line);
     }
 
     const wanted = story.expected.filter((e) => e.at === now);

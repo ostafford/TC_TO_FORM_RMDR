@@ -20,9 +20,12 @@ export interface Clock {
 }
 
 export function startClock(sandbox: Sandbox, from: number): Clock {
-  if (sandbox.crons.length !== 1 || sandbox.crons[0] !== EVERY_MINUTE) {
-    throw new Error(`The clock can only play the cron "${EVERY_MINUTE}", but the config has: ${sandbox.crons.join(", ") || "none"}.`);
-  }
+  const checkCrons = () => {
+    if (sandbox.crons.length !== 1 || sandbox.crons[0] !== EVERY_MINUTE) {
+      throw new Error(`The clock can only play the cron "${EVERY_MINUTE}", but the config has: ${sandbox.crons.join(", ") || "none"}.`);
+    }
+  };
+  checkCrons();
   let now = from;
   return {
     get now() {
@@ -30,6 +33,8 @@ export function startClock(sandbox: Sandbox, from: number): Clock {
     },
     async goTo(time) {
       if (!Number.isFinite(time) || time < now) throw new Error(`The clock can't go back from ${now} to ${time}.`);
+      // Again, as the app may have been swapped.
+      checkCrons();
       for (let run = (Math.floor(now / MINUTE) + 1) * MINUTE; run <= time; run += MINUTE) {
         now = run;
         await sandbox.cron(EVERY_MINUTE, new Date(run * 1000));
