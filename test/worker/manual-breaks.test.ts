@@ -217,6 +217,30 @@ describe("a break delivery older than the break's delete, arriving after it (#15
   });
 });
 
+describe("a break's delete older than its latest edit, arriving after it (#155)", () => {
+  const EDITED = LUNCH + 10 * MINUTE;
+  const deleteBreak = (at: number) =>
+    h.webhook({ ...deletion({ userId: user, id: "br-1", at }), activityType: "manual_break" }, { at: EDITED + MINUTE });
+
+  beforeEach(async () => {
+    await segment("clock_out", "ta-1", START, LUNCH);
+    await h.webhook({ ...manualBreak({ eventType: "admin_edit", userId: user, id: "br-1", start: LUNCH }), eventTimestamp: EDITED });
+  });
+
+  it("is ignored: the Shift stays on its break", async () => {
+    expect((await deleteBreak(EDITED - MINUTE)).status).toBe(200);
+    await h.tick(LUNCH + GRACE);
+    expect(h.ct.calls).toEqual([]);
+  });
+
+  it("still ends the break when it's newer than the edit", async () => {
+    await deleteBreak(EDITED + MINUTE);
+    await h.tick(LUNCH + GRACE);
+    expect(checks().map((c) => c.query.submittingEndTime)).toEqual([String(LUNCH + GRACE)]);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+});
+
 describe("what isn't a break", () => {
   it("a later manual clock-in after a clock-out starts a new Shift", async () => {
     await segment("clock_out", "ta-1", START, LUNCH);

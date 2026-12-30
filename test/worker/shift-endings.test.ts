@@ -334,3 +334,59 @@ describe("a delivery older than its record's delete, arriving after it (#151)", 
     expect(h.ct.dms).toHaveLength(1);
   });
 });
+
+describe("a delete older than its record's latest edit, arriving after it (#155)", () => {
+  const EDITED = END + 10 * MINUTE;
+  const edited = () => ({ ...event("admin_edit"), eventTimestamp: EDITED });
+  const deleted = (at: number) => deletion({ userId: JORDAN.userId, id: "ta-1", at });
+
+  it("is ignored: the Shift keeps its Reminder", async () => {
+    await h.webhook(edited());
+    expect((await h.webhook(deleted(EDITED - MINUTE), { at: EDITED + MINUTE })).status).toBe(200);
+    await h.tick(END + GRACE);
+    expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+  });
+
+  it("keeps the Escalation and the Reminder Task, when the Reminder had already gone out", async () => {
+    h = harness({ REMINDER_TASK_ENABLED: "true", TASK_BOARD_ID: "board-7" });
+    h.ct.addUser(JORDAN).addUser({ userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" });
+    h.ct.addForm(FORM_ID, "Daily Safety Checklist");
+    await h.webhook(edited());
+    await h.tick(END + GRACE);
+    await h.tick(END + GRACE + MINUTE);
+    await h.webhook(deleted(EDITED - MINUTE), { at: END + HOUR });
+    await h.tick(END + HOUR + MINUTE);
+    await h.tick(END + 5 * HOUR);
+    expect(h.ct.tasks.size).toBe(1);
+    expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId, 20]);
+  });
+
+  it("is ignored when the edit is handled at the same moment", async () => {
+    await h.webhook(event("clock_out"));
+    h.beforeDelete = async () => {
+      await h.webhook(edited());
+    };
+    await h.webhook(deleted(EDITED - MINUTE));
+    expect(h.beforeDelete).toBeNull();
+    await h.tick(END + GRACE);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
+  it.each([
+    ["newer than the edit", EDITED + MINUTE],
+    ["stamped the same second as the edit", EDITED],
+  ])("still removes the Shift when it's %s", async (_, at) => {
+    await h.webhook(edited());
+    await h.webhook(deleted(at));
+    await h.tick(END + GRACE);
+    expect(h.ct.calls).toEqual([]);
+  });
+
+  it("still removes the Shift when it carries no event time to compare", async () => {
+    await h.webhook(edited());
+    const { eventTimestamp: _at, ...unstamped } = deleted(EDITED);
+    await h.webhook(unstamped, { at: EDITED + MINUTE });
+    await h.tick(END + GRACE);
+    expect(h.ct.calls).toEqual([]);
+  });
+});
