@@ -5,7 +5,7 @@
  * daily allowance.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { FORM_ID, harness, resetDb, timeActivity } from "./harness.js";
+import { FORM_ID, deletion, harness, resetDb, timeActivity } from "./harness.js";
 import type { FakeRecord } from "./fake-connecteam.js";
 
 const MINUTE = 60;
@@ -142,6 +142,27 @@ describe("a Shift the webhook missed", () => {
     await h.tick(END + GRACE);
     await h.tick(END + 5 * HOUR);
     expect(checks()).toEqual([]);
+    expect(h.ct.dms).toEqual([]);
+  });
+});
+
+describe("a record a delete delivery named, that Connecteam still returns (#151)", () => {
+  it("is still recorded by the sweep: a Shift gets its check", async () => {
+    await h.webhook(deletion({ userId: user, id: "ta-1", at: END + MINUTE }));
+    h.ct.addRecord(shift("ta-1", START, END));
+    await h.tick(END + SETTLE);
+    expect(found()).toBe(1);
+    await h.tick(END + GRACE);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
+  it("is still recorded by the sweep: a manual break holds the Reminder", async () => {
+    await h.webhook(timeActivity({ eventType: "clock_out", userId: user, id: "ta-1", start: START, end: LUNCH }));
+    await h.webhook({ ...deletion({ userId: user, id: "br-1", at: LUNCH + MINUTE }), activityType: "manual_break" });
+    h.ct.addRecord(shift("ta-1", START, LUNCH)).addRecord(manualBreak("br-1", LUNCH));
+    await h.tick(LUNCH + SETTLE);
+    expect(found()).toBe(1);
+    await h.tick(LUNCH + GRACE);
     expect(h.ct.dms).toEqual([]);
   });
 });

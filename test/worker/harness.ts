@@ -13,7 +13,7 @@ export const ALERTS_CHANNEL = "alerts-1";
 
 export async function resetDb(): Promise<void> {
   await env.DB.batch(
-    ["send_claims", "reminder_tasks", "shift_segments", "shifts", "manual_breaks", "webhook_deliveries", "sweep_clocks", "worker_state", "sweep_finds", "undelivered", "failure_alerts", "blocks"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    ["send_claims", "reminder_tasks", "shift_segments", "shifts", "manual_breaks", "deleted_records", "webhook_deliveries", "sweep_clocks", "worker_state", "sweep_finds", "undelivered", "failure_alerts", "blocks"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
   );
 }
 
@@ -24,6 +24,18 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
         return (sql: string) => {
           if (h.failSql?.test(sql)) throw new Error("D1_ERROR: test failure");
           const statement = db.prepare(sql);
+          if (h.beforeDelete && sql.trimStart().startsWith("INSERT INTO deleted_records")) {
+            const hook = h.beforeDelete;
+            h.beforeDelete = null;
+            return {
+              bind: (...values: unknown[]) => ({
+                async run() {
+                  await hook();
+                  return statement.bind(...values).run();
+                },
+              }),
+            };
+          }
           if (!h.countReads?.test(sql)) return statement;
           return {
             bind: (...values: unknown[]) => ({
@@ -77,6 +89,12 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
      * Back to `null` once it has run.
      */
     beforeCredit: null as (() => Promise<void>) | null,
+
+    /**
+     * Runs once, just before the Worker next remembers a delete: for racing an
+     * older delivery with it (#151). Back to `null` once it has run.
+     */
+    beforeDelete: null as (() => Promise<void>) | null,
 
     /** While set, any D1 statement it matches fails (#145). */
     failSql: null as RegExp | null,

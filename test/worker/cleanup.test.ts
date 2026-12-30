@@ -46,7 +46,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const NOTHING = { shifts: 0, deliveries: 0, breaks: 0, finds: 0, undelivered: 0 };
+const NOTHING = { shifts: 0, deliveries: 0, breaks: 0, deletes: 0, finds: 0, undelivered: 0 };
 
 /** Run the cron, and return what its cleanup removed: `null` when none was due. */
 async function cleanupAt(at: number) {
@@ -318,7 +318,16 @@ describe("the records around a Shift", () => {
 
     expect(await cleanupAt(END + 89 * DAY)).toEqual(NOTHING);
     // The break and both sweep finds, the delivery, the Shift with both segments, the send.
-    expect(await cleanupAt(OLD + 2 * DAY)).toEqual({ shifts: 1, deliveries: 1, breaks: 1, finds: 2, undelivered: 1 });
+    expect(await cleanupAt(OLD + 2 * DAY)).toEqual({ shifts: 1, deliveries: 1, breaks: 1, deletes: 0, finds: 2, undelivered: 1 });
+  });
+
+  it("a remembered delete goes after 90 days, of a record known or never seen (#151)", async () => {
+    await h.webhook(clockIn());
+    await h.webhook(deletion({ userId: JORDAN.userId, id: "ta-1", at: END }));
+    await h.webhook(deletion({ userId: JORDAN.userId, id: "ta-unknown", at: END }));
+    await h.webhook({ ...deletion({ userId: JORDAN.userId, id: "br-1", at: END }), activityType: "manual_break" });
+    expect((await cleanupAt(OLD - 1))?.deletes).toBe(0);
+    expect((await cleanupAt(OLD + DAY))?.deletes).toBe(3);
   });
 
   it("a break a Shift is still on stays, so the Shift isn't checked early", async () => {

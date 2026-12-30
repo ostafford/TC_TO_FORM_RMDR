@@ -22,7 +22,16 @@ export type TimeActivityDelivery =
       activity: TimeActivity;
     }
   /** A saved Shift Segment was deleted. */
-  | { kind: "deleted"; webhook: "time_activity"; dedupeKey: string; eventType: string; userId: number | null; timeActivityId: string }
+  | {
+      kind: "deleted";
+      webhook: "time_activity";
+      dedupeKey: string;
+      eventType: string;
+      userId: number | null;
+      /** The delivery's `eventTimestamp`: a write to the record older than it is ignored (#151). */
+      eventAt: number | null;
+      timeActivityId: string;
+    }
   /** A manual break was started, ended, added or edited. */
   | {
       kind: "break";
@@ -34,7 +43,15 @@ export type TimeActivityDelivery =
       activity: TimeActivity;
     }
   /** A manual break was deleted. */
-  | { kind: "breakDeleted"; webhook: "time_activity"; dedupeKey: string; eventType: string; userId: number | null; timeActivityId: string }
+  | {
+      kind: "breakDeleted";
+      webhook: "time_activity";
+      dedupeKey: string;
+      eventType: string;
+      userId: number | null;
+      eventAt: number | null;
+      timeActivityId: string;
+    }
   /** Verified and recorded, but not an event this build acts on. */
   | { kind: "ignored"; webhook: "time_activity"; dedupeKey: string; eventType: string; userId: number | null }
   | { kind: "malformed" };
@@ -59,12 +76,13 @@ export function parseTimeActivityDelivery(payload: unknown): TimeActivityDeliver
   const activityId = typeof ta?.id === "string" ? ta.id : typeof o.timeActivityId === "string" ? o.timeActivityId : "";
   const dedupeKey = [String(o.requestId ?? ""), eventType, String(userId ?? ""), activityId].join("|");
 
+  const eventAt = typeof o.eventTimestamp === "number" ? o.eventTimestamp : null;
   const isBreak = o.activityType === "manual_break";
   if (o.activityType !== "shift" && !isBreak) return { kind: "ignored", webhook: "time_activity", dedupeKey, eventType, userId };
 
   if (DELETE_EVENTS.test(eventType)) {
     if (!activityId) return { kind: "malformed" };
-    return { kind: isBreak ? "breakDeleted" : "deleted", webhook: "time_activity", dedupeKey, eventType, userId, timeActivityId: activityId };
+    return { kind: isBreak ? "breakDeleted" : "deleted", webhook: "time_activity", dedupeKey, eventType, userId, eventAt, timeActivityId: activityId };
   }
 
   if (!SEGMENT_EVENTS.has(eventType) && !APPROVED.test(eventType)) {
@@ -78,7 +96,6 @@ export function parseTimeActivityDelivery(payload: unknown): TimeActivityDeliver
 
   const activity: TimeActivity = { id: activityId, start };
   if (end) activity.end = end;
-  const eventAt = typeof o.eventTimestamp === "number" ? o.eventTimestamp : null;
   if (isBreak) return { kind: "break", webhook: "time_activity", dedupeKey, eventType, userId, eventAt, activity };
   if (typeof ta.schedulerShiftId === "string" && ta.schedulerShiftId) activity.schedulerShiftId = ta.schedulerShiftId;
   if (typeof ta.isAutoClockOut === "boolean") activity.isAutoClockOut = ta.isAutoClockOut;

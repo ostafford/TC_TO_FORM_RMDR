@@ -217,6 +217,7 @@ It's fixed, not a setting, and **it can't be undone**.
 | A Shift deleted in Connecteam | it ended, or it was deleted if it has no recorded end |
 | A webhook delivery | it arrived (the last clock-out one is always kept) |
 | A manual break | it ended, or it started if it never did |
+| The note that a Shift Segment or manual break was deleted, kept so an older delivery can't bring it back (#151) | it was deleted |
 | A record the sweep found | it was last found |
 | A send not delivered | the all clear that listed it |
 
