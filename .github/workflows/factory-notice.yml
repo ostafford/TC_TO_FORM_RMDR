@@ -4,7 +4,7 @@ name: Factory notice
 
 on:
   pull_request:
-    types: [opened, reopened]
+    types: [opened, reopened, synchronize]
   workflow_run:
     workflows: [Tests]
     types: [completed]
@@ -31,3 +31,14 @@ jobs:
         with:
           inbox-branch: claude/factory-notice
           stuck-label: ready-for-human
+      # Temporary: the other two events only run once this is on main, so send
+      # made-up ones through the real GitHub, with this pull request locked.
+      - if: github.event.action == 'synchronize'
+        env:
+          INPUT_TOKEN: ${{ github.token }}
+        run: |
+          send() { env "INPUT_INBOX-BRANCH=claude/factory-notice" "INPUT_STUCK-LABEL=ready-for-human" GITHUB_EVENT_NAME="$1" GITHUB_EVENT_PATH="$2" node .github/actions/factory-notice/notice.mjs; }
+          jq -n --arg r "$GITHUB_REPOSITORY" --arg s "$GITHUB_SHA" '{workflow_run:{conclusion:"failure",event:"pull_request",head_sha:$s,head_repository:{full_name:$r},pull_requests:[{number:171}]}}' > /tmp/a.json
+          jq -n '{action:"labeled",label:{name:"ready-for-human"},issue:{number:167,state:"open"}}' > /tmp/b.json
+          send issues /tmp/b.json
+          send workflow_run /tmp/a.json
