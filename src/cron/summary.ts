@@ -50,9 +50,9 @@ export async function runSummaries(deps: DueStepDeps): Promise<Partial<Record<St
 
   const formName = ready[0]?.formName ?? "";
   let sentOne = false;
-  for (const [recipient, theirs] of byRecipient) {
+  for (const [recipient, owed] of byRecipient) {
     const claimed: { p: Prepared; claimKey: string }[] = [];
-    for (const p of theirs) {
+    for (const p of owed) {
       if (waitForNextRun(sentOne, deps)) {
         p.tally.busy++;
         continue;

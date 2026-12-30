@@ -22,7 +22,8 @@ export interface CheckDeps {
 
 /**
  * `true` when a submission now counts for this Shift; a failed call is passed
- * back as is. A 404 means the form itself is gone (#150).
+ * back as is. A 404 means that form is gone (#150): one from before a switch is
+ * skipped, and the current Compliance Form is noted as gone too.
  */
 export async function submittedFor(
   shift: Pick<ShiftRow, "id" | "userId" | "startAt" | "formIds">,
@@ -37,8 +38,8 @@ export async function submittedFor(
     });
     if (found.outcome !== "ok") {
       if (found.status === 404) {
-        // The form is gone. An old one from before a switch (#30) can't be
-        // submitted any more, so the rest decide; the current one is a block (#34).
+        // An old one (#30) can't be submitted any more, so the rest decide; the
+        // current one is a block (#34).
         if (formId !== deps.settings.complianceFormId) continue;
         deps.ct.gone.add("form");
       }

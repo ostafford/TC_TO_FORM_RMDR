@@ -824,17 +824,18 @@ export class WorkList {
   /**
    * Lease up to `limit` Reminder Tasks whose next step is due, oldest due
    * first, as {@link takeDue} does for Shifts, leaving out creates, ticks or
-   * hourly re-checks held by a block (#34, #150). A deleted Shift's task is
-   * taken too: deleting it is its step.
+   * hourly re-checks held by a block (#34, #150). A task to close or
+   * delete is always taken. Keep in step with `heldStep`
+   * (./cron/reminderTask.ts).
    */
   async takeDueTasks(now: number, limit: number, take = { creates: true, ticks: true, rechecks: true }): Promise<ReminderTaskRow[]> {
     const due = await this.db
       .prepare(
         `${TASK_SELECT}
          WHERE t.due_at <= ?1 AND (t.lease_until IS NULL OR t.lease_until <= ?1)
-           AND (?3 OR t.task_id IS NOT NULL) AND (?4 OR t.tick IS NOT 'ticked')
-           AND (?5 OR t.task_id IS NULL OR t.tick IS 'ticked' OR s.status <> 'escalated' OR s.deleted_at IS NOT NULL
-                OR s.end_at IS NULL OR s.end_at + ${TASK_LIFETIME_SECONDS} <= ?1)
+           AND (?3 OR t.task_id IS NOT NULL)
+           AND (?4 OR t.tick IS NOT 'ticked' OR ${TASK_CLOSING})
+           AND (?5 OR t.task_id IS NULL OR t.tick IS 'ticked' OR s.status <> 'escalated' OR ${TASK_CLOSING})
          ORDER BY t.due_at LIMIT ?2`,
       )
       .bind(now, limit, take.creates ? 1 : 0, take.ticks ? 1 : 0, take.rechecks ? 1 : 0)
@@ -1443,6 +1444,9 @@ export class WorkList {
 }
 
 /** A Reminder Task with its Shift: `WHERE` and the rest follow. */
+/** The created task is due to be closed or deleted, whatever its tick says: nothing is left to check. */
+const TASK_CLOSING = `(s.deleted_at IS NOT NULL OR s.status = 'submitted' OR s.end_at IS NULL OR s.end_at + ${TASK_LIFETIME_SECONDS} <= ?1)`;
+
 const TASK_SELECT = `SELECT t.board_id, t.task_id, t.title, t.user_ids, t.description, t.tick,
          t.attempts AS task_attempts, t.failing_since AS task_failing_since, s.*
        FROM reminder_tasks t JOIN shifts s ON s.id = t.shift_id`;

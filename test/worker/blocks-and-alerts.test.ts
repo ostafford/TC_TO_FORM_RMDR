@@ -7,7 +7,7 @@
  * 80% used alert too. Each alerts once and gets an all clear on recovery.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { ALERTS_CHANNEL, FORM_ID, formSubmission, harness, resetDb, taskCompleted, timeActivity } from "./harness.js";
+import { ALERTS_CHANNEL, FORM_ID, deletion, formSubmission, harness, resetDb, taskCompleted, timeActivity } from "./harness.js";
 import type { FakeUser } from "./fake-connecteam.js";
 
 const MINUTE = 60;
@@ -290,6 +290,36 @@ describe("a setting pointing at something gone", () => {
       await h.webhook(formSubmission({ formSubmissionId: "s-1", formId: FORM_ID, submittingUserId: JORDAN.userId, submissionTimestamp: at }));
       await h.tick(ESCALATE + HOUR + MINUTE);
       expect(theTask()?.status).toBe("completed");
+    });
+
+    describe("a ticked task, its tick check waiting for the form", () => {
+      const ticked = DUE + HOUR;
+
+      beforeEach(async () => {
+        await h.tick(DUE);
+        h.ct.forms.delete(FORM_ID);
+        await h.webhook(taskCompleted(theTask()!, ticked));
+        await h.tick(ticked + MINUTE);
+        expect(theTask()?.status).toBe("published");
+      });
+
+      it("is still closed when a submission is credited", async () => {
+        const at = ticked - 5 * MINUTE;
+        await h.webhook(formSubmission({ formSubmissionId: "s-1", formId: FORM_ID, submittingUserId: JORDAN.userId, submissionTimestamp: at }));
+        await h.tick(ticked + 2 * MINUTE);
+        expect(theTask()?.status).toBe("completed");
+      });
+
+      it("is still removed when the Shift is deleted", async () => {
+        await h.webhook(deletion({ userId: JORDAN.userId, id: `ta-${JORDAN.userId}`, at: ticked + MINUTE }));
+        await h.tick(ticked + 2 * MINUTE);
+        expect(theTask()).toBeUndefined();
+      });
+
+      it("is still removed 7 days after the Shift", async () => {
+        await h.tick(END + 7 * 24 * HOUR);
+        expect(theTask()).toBeUndefined();
+      });
     });
 
     it("one re-check finding it gone holds the others due in the same run", async () => {

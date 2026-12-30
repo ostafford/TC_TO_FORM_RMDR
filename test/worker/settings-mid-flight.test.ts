@@ -190,7 +190,7 @@ describe("the old Compliance Form deleted after the switch (#150)", () => {
     expect(escalatedTo()).toEqual([]);
   });
 
-  it("the tick check: a submission of the new form closes the task, and without one the tick DM goes out", async () => {
+  it("the tick check: without a submission of the new form, the tick DM goes out", async () => {
     setUp(TASK_ON);
     await switchedAndDeleted();
     await h.tick(DUE);
@@ -199,8 +199,9 @@ describe("the old Compliance Form deleted after the switch (#150)", () => {
     expect(reminders()).toHaveLength(2);
     expect(reminders()[1]!.text).toContain("Ticking the task doesn't submit the form.");
     expect(blocked()).toEqual([]);
+  });
 
-    await resetDb();
+  it("the tick check: a submission of the new form closes the task", async () => {
     setUp(TASK_ON);
     await switchedAndDeleted();
     await h.tick(DUE);

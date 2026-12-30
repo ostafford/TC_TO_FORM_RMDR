@@ -19,7 +19,8 @@
  * A failed step is tried again after doubling waits (./backoff.ts, #33). The
  * create and the tick DM are sends: after about an hour, or with their claim
  * stuck, they're given up on and listed in a Failure Alert. The rest (the
- * re-checks, closing and deleting) keep trying at the longest wait.
+ * re-checks, closing and deleting) keep trying at the longest wait. With the
+ * Compliance Form gone (./blocks.ts), the checks wait for it instead (#150).
  */
 import { submittedFor } from "../crediting/check.js";
 import { reminderTaskDescription, reminderTaskTitle, tickDm } from "../messages/reminderTask.js";
@@ -82,13 +83,19 @@ export async function runTaskSteps(deps: DueStepDeps): Promise<Record<TaskStepRe
   return counts;
 }
 
-/** The step this task is due that a block can hold (#34), or `null` for a close or delete, which none does but the key. */
+/**
+ * The step this task is due that a block can hold (#34), or `null` for one
+ * that only the key holds, such as a close or delete. `takeDueTasks`
+ * (../store.ts) leaves out the same steps.
+ */
 function heldStep(row: ReminderTaskRow, now: number): HeldStep | null {
   if (row.task === null) return "task_create";
-  if (row.tick === "ticked") return "tick";
   const { shift } = row;
-  const open = !shift.deleted && shift.endAt !== null && now < shift.endAt + TASK_LIFETIME_SECONDS;
-  return open && shift.status === "escalated" ? "recheck" : null;
+  const closing =
+    shift.deleted || shift.status === "submitted" || shift.endAt === null || now >= shift.endAt + TASK_LIFETIME_SECONDS;
+  if (closing) return null;
+  if (row.tick === "ticked") return "tick";
+  return shift.status === "escalated" ? "recheck" : null;
 }
 
 async function create(row: ReminderTaskRow, deps: DueStepDeps): Promise<TaskStepResult> {
