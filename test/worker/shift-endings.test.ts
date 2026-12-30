@@ -246,7 +246,7 @@ describe("a Shift restored after its Grace Period (#162)", () => {
     await h.webhook(event("clock_out"));
     await deleteShift();
     const later = { start: END + HOUR, end: END + 4 * HOUR };
-    await h.webhook(event("clock_in", { id: "ta-later", start: later.start, end: undefined }));
+    await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-later", start: later.start }));
     // No form_submission webhook: the restored Shift's check is first to see it.
     submitted(END + 2 * HOUR);
     await restoreShift();
