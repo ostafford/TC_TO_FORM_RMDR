@@ -96,12 +96,14 @@ the [runbook](docs/RUNBOOK.md).
 npm run typecheck
 npm test                  # unit tests and Worker tests against a fake Connecteam
 npm run sandbox           # the whole app on made-up data: a company of eight lives through a day and a night, and it prints who got what
+npm run sandbox:upgrade   # rehearses a go-live: the live app plays the day, and this one takes over its database at night
 npm run test:integration  # live API tests; they skip themselves without .dev.vars
 ```
 
 The sandbox ([`sandbox/`](sandbox/)) needs no keys. It ignores the repo's own
 `.dev.vars`, stops if a setting that isn't its own would reach the app, and
-blocks every call out. `sandbox/shared/` holds nothing about this app, so other
+blocks every call out. `sandbox:upgrade` first gets the live commit from this
+clone, or else from GitHub. `sandbox/shared/` holds nothing about this app, so other
 repos can copy it.
 
 ## Stack

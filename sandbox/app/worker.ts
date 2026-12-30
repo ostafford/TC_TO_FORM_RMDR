@@ -7,7 +7,7 @@ import { createWorker } from "../../src/index.js";
 import { FakeConnecteam, type FakeSubmission } from "../../test/worker/fake-connecteam.js";
 import { ARRIVAL_HEADER } from "../shared/clock.js";
 import { COMPANY, person } from "./company.js";
-import { MESSAGES_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
+import { CONNECTEAM_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
 
 const connecteam = new FakeConnecteam({ apiKey: SETTINGS.CT_API_KEY }).addForm(Number(SETTINGS.COMPLIANCE_FORM_ID), "Daily Safety Checklist");
 for (const { userId, firstName, lastName, role, left, directManager } of COMPANY) {
@@ -29,8 +29,16 @@ export default {
   ...app,
   async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
-    // For the story: every message the pretend Connecteam was asked to send.
-    if (pathname === MESSAGES_PATH) return Response.json({ dms: connecteam.dms, posts: connecteam.posts });
+    // For the story: every message the pretend Connecteam was asked to send, and the forms it has.
+    if (pathname === CONNECTEAM_PATH) {
+      const { dms, posts, submissions } = connecteam;
+      if (request.method !== "PUT") return Response.json({ dms, posts, submissions });
+      const held = await request.json<Pick<FakeConnecteam, "dms" | "posts" | "submissions">>();
+      dms.push(...held.dms);
+      posts.push(...held.posts);
+      submissions.push(...held.submissions);
+      return new Response();
+    }
     // For the story: someone sends the Compliance Form. The app hears of it only by webhook, or by asking.
     if (pathname === SUBMIT_PATH) {
       connecteam.submit(await request.json<FakeSubmission>());

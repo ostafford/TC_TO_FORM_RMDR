@@ -10,7 +10,7 @@ import { startClock } from "../shared/clock.js";
 import { play, type Expected, type Step } from "../shared/play.js";
 import type { Sandbox } from "../shared/start.js";
 import { COMPANY, person, type Gets, type Person } from "./company.js";
-import { MESSAGES_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
+import { CONNECTEAM_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -21,8 +21,11 @@ const AHEAD = 10 * HOUR;
 const wallClock = new Intl.DateTimeFormat("en-US", { timeZone: SETTINGS.TIME_ZONE, hour: "numeric", minute: "2-digit" });
 const show = (at: number) => wallClock.format(at * 1000);
 
+/** Something else that happens that day, at a time like the company's own. */
+export type Also = Omit<Step, "at"> & { at: string };
+
 /** Plays the whole company's day and night, saying each step. Throws if anyone's messages aren't as their entry says. */
-export async function playCompany(sandbox: Sandbox, say: (line: string) => void): Promise<void> {
+export async function playCompany(sandbox: Sandbox, say: (line: string) => void, also: Also[] = []): Promise<void> {
   // The pretend Connecteam in ./worker.ts has these same people.
   const company = COMPANY;
   for (const { firstName } of company) person(firstName);
@@ -43,7 +46,7 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void)
     if (status !== 200) throw new Error(`${who.firstName}: the app answered ${status} to the ${payload.eventType} webhook.`);
   }
 
-  const steps: Step[] = [];
+  const steps: Step[] = also.map((step) => ({ ...step, at: at(step.at) }));
   for (const who of company) {
     let clockedIn: number | undefined;
     for (const did of who.day ?? []) {
@@ -112,7 +115,7 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void)
       show,
       say,
       async newMessages() {
-        const { dms, posts } = (await (await sandbox.fetch(MESSAGES_PATH)).json()) as { dms: SentDm[]; posts: { text: string }[] };
+        const { dms, posts } = (await (await sandbox.fetch(CONNECTEAM_PATH)).json()) as { dms: SentDm[]; posts: { text: string }[] };
         if (posts.length) throw new Error(`The app raised a Failure Alert:\n${posts[0]!.text}`);
         const fresh = dms.slice(seen);
         seen = dms.length;

@@ -133,6 +133,15 @@ Deployed first, it can answer every webhook with a 500 until they are (0014,
 #81, adds a column each delivery is recorded with), and Connecteam retries a
 delivery at most 3 times before it's lost.
 
+**At each go-live:**
+
+1. Before it, run `npm run sandbox:upgrade`. It goes live from the live commit to
+   the code you have checked out, on made-up data, and stops with an error if the new
+   migrations lose a record or change a value.
+2. After it, put the commit you deployed (`git rev-parse HEAD`) in
+   [`sandbox/app/live.ts`](../sandbox/app/live.ts), through a pull request.
+   Otherwise the next rehearsal starts from the wrong app.
+
 **Before archiving the current Compliance Form**, run
 `npm run setup -- --step form`, choose the new form and apply the change. Only
 then archive the old one. Archiving a form that's still the Compliance Form
@@ -162,13 +171,15 @@ export CLOUDFLARE_ACCOUNT_ID=<the account id, from the Cloudflare dashboard>
 npm run dev-vars:restore
 npm run deploy:config -- --check-live
 npm run typecheck && npm test
+npm run sandbox:upgrade
 CT_API_KEY=proxy-injected NODE_USE_ENV_PROXY=1 npm run test:integration
 npm run db:migrate
 npm run deploy
 ```
 
 The integration tests skip the bad-key check there, because the proxy would
-replace the bad key with the real one.
+replace the bad key with the real one. Afterwards, update the live commit
+([Updating](#updating)).
 
 **Don't run the setup wizard from a cloud session**, and never put the
 placeholder in `.dev.vars`: the wizard stores that file's `CT_API_KEY` on the

@@ -3,49 +3,24 @@
  * test can plant a `.dev.vars` without touching a real one.
  */
 import { describe, expect, it } from "vitest";
-import { spawn } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { unstable_readConfig } from "wrangler";
-import { migrate } from "../sandbox/app/database.js";
+import { migrate, readMigrations } from "../sandbox/app/database.js";
 import { DATABASES, SETTINGS } from "../sandbox/app/settings.js";
 import { playCompany } from "../sandbox/app/story.js";
 import { startSandbox, type Sandbox } from "../sandbox/shared/start.js";
+import { replaceIn, runInCopy } from "./sandbox-copy.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
-/** Runs the command in a fresh copy of the repo, once `change` has been at it. */
-async function sandbox(change: (copy: string) => void = () => {}): Promise<{ status: number | null; output: string }> {
-  const copy = mkdtempSync(join(tmpdir(), "sandbox-command-"));
-  try {
-    for (const path of ["package.json", "tsconfig.json", "wrangler.jsonc", "src", "migrations", "sandbox", "test/worker"]) {
-      cpSync(join(root, path), join(copy, path), { recursive: true, filter: (from) => !/^\.(dev\.vars|env)/.test(basename(from)) });
-    }
-    symlinkSync(join(root, "node_modules"), join(copy, "node_modules"), "junction");
-    change(copy);
-    return await new Promise((resolve, reject) => {
-      const run = spawn("npm", ["run", "sandbox"], { cwd: copy, shell: process.platform === "win32" });
-      let output = "";
-      run.stdout.on("data", (d) => (output += d));
-      run.stderr.on("data", (d) => (output += d));
-      run.on("error", reject).on("close", (status) => resolve({ status, output }));
-    });
-  } finally {
-    rmSync(copy, { recursive: true, force: true });
-  }
-}
+const sandbox = (change?: (copy: string) => void) => runInCopy("sandbox", change);
 
 const withFile = (path: string, text: string) => sandbox((copy) => writeFileSync(join(copy, path), text));
 
 /** Run with one piece of a file changed. */
-const withChange = (path: string, from: string, to: string) =>
-  sandbox((copy) => {
-    const original = readFileSync(join(copy, path), "utf8");
-    if (!original.includes(from)) throw new Error(`${path} no longer has ${from}`);
-    writeFileSync(join(copy, path), original.replace(from, to));
-  });
+const withChange = (path: string, from: string, to: string) => sandbox((copy) => replaceIn(join(copy, path), from, to));
 
 const REAL_LOOKING = "CT_API_KEY='real-key-1'\nD1_DATABASE_ID='real-database-1'\nWHERE_TO_FIND='real-place-1'\n";
 
@@ -144,7 +119,7 @@ describe("npm run sandbox", { timeout: 60_000 }, () => {
 it("plays every minute once and in order, from the first clock-in to 7:05 AM", { timeout: 60_000 }, async () => {
   const sandbox = await startSandbox({ configPath: join(root, "sandbox/app/wrangler.jsonc"), settings: SETTINGS, databases: DATABASES });
   try {
-    await migrate(sandbox);
+    await migrate(sandbox, await readMigrations());
     const played: number[] = [];
     const recorded: Sandbox = {
       ...sandbox,

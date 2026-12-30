@@ -20,8 +20,8 @@ export const SETTINGS = {
 /** Each database binding and its id in ./wrangler.jsonc. */
 export const DATABASES = { DB: "sandbox-only" };
 
-/** Where the story reads the messages sent, from ./worker.ts. */
-export const MESSAGES_PATH = "/sandbox/messages";
+/** What the pretend Connecteam in ./worker.ts holds: the messages sent and the forms. GET reads it, and PUT adds it to a new one. */
+export const CONNECTEAM_PATH = "/sandbox/connecteam";
 
 /** Where the story has someone send the Compliance Form to the pretend Connecteam, in ./worker.ts. */
 export const SUBMIT_PATH = "/sandbox/submit";
