@@ -5,10 +5,12 @@
 import type { Env } from "../../src/env.js";
 import { createWorker } from "../../src/index.js";
 import { FakeConnecteam } from "../../test/worker/fake-connecteam.js";
-import { ARRIVAL_HEADER, MESSAGES_PATH, MIA, SETTINGS } from "./settings.js";
+import { ARRIVAL_HEADER } from "../shared/clock.js";
+import { MESSAGES_PATH, MIA, SAM, SETTINGS } from "./settings.js";
 
 const connecteam = new FakeConnecteam({ apiKey: SETTINGS.CT_API_KEY })
   .addUser(MIA)
+  .addUser(SAM)
   .addForm(Number(SETTINGS.COMPLIANCE_FORM_ID), "Daily Safety Checklist");
 
 let arrival = 0;

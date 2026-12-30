@@ -1,12 +1,14 @@
 /**
- * Mia's Shift ends at 5:00 PM without the Compliance Form, and her Reminder
- * comes when the Grace Period ends at 5:30 PM. The cron runs every minute, as
- * it does live.
+ * Mia's Shift ends at 5:00 PM without the Compliance Form. Her Reminder comes
+ * when the Grace Period ends at 5:30 PM. Her Escalation is due at 9:30 PM, but
+ * Quiet Hours hold it, so Sam, her direct manager, gets an Escalation Summary
+ * at 7:00 AM. The cron runs every minute, as it does live.
  */
 import type { SentDm } from "../../test/worker/fake-connecteam.js";
 import { timeActivity } from "../../test/worker/webhooks.js";
+import { startClock } from "../shared/clock.js";
 import type { Sandbox } from "../shared/start.js";
-import { ARRIVAL_HEADER, MESSAGES_PATH, MIA, SETTINGS } from "./settings.js";
+import { MESSAGES_PATH, MIA, SAM, SETTINGS } from "./settings.js";
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -14,19 +16,29 @@ const DAY = 24 * HOUR;
 /** Brisbane is always 10 hours ahead of UTC: it has no daylight saving. */
 const AHEAD = 10 * HOUR;
 
-const clock = new Intl.DateTimeFormat("en-US", { timeZone: SETTINGS.TIME_ZONE, hour: "numeric", minute: "2-digit" });
+const wallClock = new Intl.DateTimeFormat("en-US", { timeZone: SETTINGS.TIME_ZONE, hour: "numeric", minute: "2-digit" });
+const show = (at: number) => wallClock.format(at * 1000);
+
+type Person = { userId: number; firstName: string };
 
 /** Plays the story, saying each step. Throws if a message is missing, early, extra or to someone else. */
 export async function playMissedForm(sandbox: Sandbox, say: (line: string) => void): Promise<void> {
   // Today, as migration 0016 uses the real time.
   const today = Math.floor((Date.now() / 1000 + AHEAD) / DAY) * DAY - AHEAD;
+  const tomorrow = today + DAY;
   const start = today + 9 * HOUR;
   const end = today + 17 * HOUR;
+  // Written out, not worked out from the settings: a changed setting must fail the story.
   const graceEnds = end + 30 * MINUTE;
+  const escalationDue = today + 21.5 * HOUR;
+  const quietHoursEnd = tomorrow + 7 * HOUR;
 
-  const tell = (at: number, what: string) => say(`${clock.format(at * 1000).padStart(8)}  ${what}`);
+  // A minute early, so the 9:00 AM cron run is the first.
+  const clock = startClock(sandbox, start - MINUTE);
+  const tell = (what: string) => say(`${show(clock.now).padStart(8)}  ${what}`);
 
-  async function deliver(eventType: "clock_in" | "clock_out", at: number) {
+  /** A webhook from Mia's time clock, arriving now. */
+  async function deliver(eventType: "clock_in" | "clock_out") {
     const payload = timeActivity({
       eventType,
       userId: MIA.userId,
@@ -35,45 +47,56 @@ export async function playMissedForm(sandbox: Sandbox, say: (line: string) => vo
       ...(eventType === "clock_out" ? { end } : {}),
       timezone: SETTINGS.TIME_ZONE,
     });
-    const headers = { "x-webhook-secret": SETTINGS.CT_WEBHOOK_SECRET, [ARRIVAL_HEADER]: String(at) };
-    const { status } = await sandbox.fetch("/webhook", { method: "POST", headers, body: JSON.stringify(payload) });
+    const headers = { "x-webhook-secret": SETTINGS.CT_WEBHOOK_SECRET };
+    const { status } = await clock.fetch("/webhook", { method: "POST", headers, body: JSON.stringify(payload) });
     if (status !== 200) throw new Error(`The app answered ${status} to Mia's ${eventType}.`);
   }
 
-  async function runCron(from: number, to: number) {
-    for (let at = from; at <= to; at += MINUTE) await sandbox.cron("* * * * *", new Date(at * 1000));
-  }
-
-  /** Every message so far, to anyone. */
-  async function messages(): Promise<SentDm[]> {
+  let seen = 0;
+  /** Every message sent since the last look, to anyone. */
+  async function newMessages(): Promise<SentDm[]> {
     const { dms, posts } = (await (await sandbox.fetch(MESSAGES_PATH)).json()) as { dms: SentDm[]; posts: { text: string }[] };
     if (posts.length) throw new Error(`The app raised a Failure Alert:\n${posts[0]!.text}`);
-    return dms;
+    const fresh = dms.slice(seen);
+    seen = dms.length;
+    return fresh;
   }
 
-  await deliver("clock_in", start);
-  tell(start, "Mia clocks in");
-  await deliver("clock_out", end);
-  tell(end, "Mia clocks out without the Compliance Form");
-
-  await runCron(end, graceEnds - MINUTE);
-  const early = await messages();
-  if (early.length) throw new Error(`Mia should have no messages at 5:29 PM, but ${early.length} went out.`);
-  tell(graceEnds - MINUTE, "Mia has no messages");
-
-  await runCron(graceEnds, graceEnds);
-  const [reminder, ...extra] = await messages();
-  if (!reminder) throw new Error("Mia should have her Reminder at 5:30 PM, but nothing went out.");
-  if (extra.length) throw new Error(`Mia should have one message at 5:30 PM, but ${extra.length + 1} went out.`);
-  if (reminder.userId !== MIA.userId || !reminder.text.includes("We haven't received your form for this shift yet.")) {
-    throw new Error(`The message at 5:30 PM isn't Mia's Reminder. It went to user ${reminder.userId}:\n${reminder.text}`);
+  /** Go to `time`, with nothing sent to anyone on the way. If something is, the error starts with `expected`. */
+  async function nothingUntil(time: number, expected: string, what: string) {
+    await clock.goTo(time);
+    const sent = await newMessages();
+    if (sent.length) throw new Error(`${expected} at ${show(time)}, but ${sent.length} went out. The first went to user ${sent[0]!.userId}:\n${sent[0]!.text}`);
+    tell(what);
   }
-  tell(graceEnds, "Mia gets a message, her Reminder:");
-  for (const line of reminder.text.split("\n")) say(`          | ${line}`.trimEnd());
 
-  const later = graceEnds + 5 * MINUTE;
-  await runCron(graceEnds + MINUTE, later);
-  const total = (await messages()).length;
-  if (total !== 1) throw new Error(`Mia should still have one message at 5:35 PM, but ${total} have gone out.`);
-  tell(later, "Still that one message");
+  /** Go to `time`, where one message goes out: to `person`, with each of `words` in it. */
+  async function oneMessageAt(time: number, person: Person, name: string, words: string[]) {
+    await clock.goTo(time);
+    const [message, ...extra] = await newMessages();
+    const at = show(time);
+    if (!message) throw new Error(`${person.firstName} should have the ${name} at ${at}, but nothing went out.`);
+    if (extra.length) throw new Error(`${person.firstName} should have one message at ${at}, but ${extra.length + 1} went out.`);
+    if (message.userId !== person.userId || !words.every((w) => message.text.includes(w))) {
+      throw new Error(`The message at ${at} isn't ${person.firstName}'s ${name}. It went to user ${message.userId}:\n${message.text}`);
+    }
+    tell(`${person.firstName} gets a message, the ${name}:`);
+    for (const line of message.text.split("\n")) say(`          | ${line}`.trimEnd());
+  }
+
+  await clock.goTo(start);
+  await deliver("clock_in");
+  tell("Mia clocks in");
+  await clock.goTo(end);
+  await deliver("clock_out");
+  tell("Mia clocks out without the Compliance Form");
+
+  await nothingUntil(graceEnds - MINUTE, "Mia should have no messages", "Mia has no messages");
+  await oneMessageAt(graceEnds, MIA, "Reminder", ["We haven't received your form for this shift yet."]);
+  await nothingUntil(graceEnds + 5 * MINUTE, "Mia should have no more messages", "Still that one message");
+
+  await nothingUntil(escalationDue, "Sam should have no messages", "Mia's Escalation is due, but Quiet Hours hold it");
+  await nothingUntil(quietHoursEnd - MINUTE, "Sam should have no messages", "Sam has no messages");
+  await oneMessageAt(quietHoursEnd, SAM, "Escalation Summary", ["MISSING COMPLIANCE FORMS (1)", `${MIA.firstName} ${MIA.lastName}`]);
+  await nothingUntil(quietHoursEnd + 5 * MINUTE, "Nobody should have more messages", "Nothing more. Mia still has only her Reminder");
 }

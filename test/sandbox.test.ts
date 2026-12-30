@@ -1,5 +1,5 @@
 /**
- * `npm run sandbox` as a person runs it (#175), in a copy of the repo, so a
+ * `npm run sandbox` as a person runs it (#175, #177), in a copy of the repo, so a
  * test can plant a `.dev.vars` without touching a real one.
  */
 import { describe, expect, it } from "vitest";
@@ -9,6 +9,10 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { unstable_readConfig } from "wrangler";
+import { migrate } from "../sandbox/app/database.js";
+import { DATABASES, SAM, SETTINGS } from "../sandbox/app/settings.js";
+import { playMissedForm } from "../sandbox/app/story.js";
+import { startSandbox, type Sandbox } from "../sandbox/shared/start.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -47,14 +51,21 @@ const REAL_LOOKING = "CT_API_KEY='real-key-1'\nD1_DATABASE_ID='real-database-1'\
 
 describe("npm run sandbox", { timeout: 60_000 }, () => {
   it("plays Mia's Missed Form the same way twice, whatever a real .dev.vars says", async () => {
-    const first = await sandbox();
-    const second = await withFile(".dev.vars", REAL_LOOKING);
+    // Together, as each plays a whole night: one after the other would leave little of the time limit on a slower machine.
+    const [first, second] = await Promise.all([sandbox(), withFile(".dev.vars", REAL_LOOKING)]);
     expect(first.status, first.output).toBe(0);
     expect(first.output).toMatch(/5:00 PM\s+Mia clocks out/);
     expect(first.output).toMatch(/5:29 PM\s+Mia has no messages/);
     expect(first.output).toMatch(/5:30 PM\s+Mia gets a message/);
     expect(first.output.match(/Hi Mia/g)).toHaveLength(1);
     expect(first.output).toContain("We haven't received your form for this shift yet.");
+    expect(first.output).toMatch(/9:30 PM\s+Mia's Escalation is due/);
+    expect(first.output).toMatch(/6:59 AM\s+Sam has no messages/);
+    expect(first.output).toMatch(/7:00 AM\s+Sam gets a message/);
+    expect(first.output.match(/MISSING COMPLIANCE FORMS \(1\)/g)).toHaveLength(1);
+    expect(first.output).toMatch(/- Mia Example · \w{3} \d{1,2} \w{3}, 9:00 am – 5:00 pm/);
+    expect(first.output).toContain("Each was reminded at least 13 hours 30 minutes ago.");
+    expect(first.output).toMatch(/7:05 AM\s+Nothing more/);
 
     expect(second.status, second.output).toBe(0);
     expect(second.output).not.toMatch(/real-\w+-1/);
@@ -81,6 +92,7 @@ describe("npm run sandbox", { timeout: 60_000 }, () => {
   it.each([
     ["the Reminder comes early", 'GRACE_PERIOD_MINUTES: "30"', 'GRACE_PERIOD_MINUTES: "29"', "no messages at 5:29 PM, but 1 went out"],
     ["the Reminder never comes", 'GRACE_PERIOD_MINUTES: "30"', 'GRACE_PERIOD_MINUTES: "300"', "nothing went out"],
+    ["Quiet Hours don't hold the Escalation", 'QUIET_HOURS_ENABLED: "true"', 'QUIET_HOURS_ENABLED: "false"', `no messages at 9:30 PM, but 1 went out. The first went to user ${SAM.userId}:\nMISSING COMPLIANCE FORM`],
   ])("exits with an error when %s", async (_what, from, to, message) => {
     const { status, output } = await withChange("sandbox/app/settings.ts", from, to);
     expect(status).not.toBe(0);
@@ -94,8 +106,34 @@ describe("npm run sandbox", { timeout: 60_000 }, () => {
   });
 });
 
-it("runs the app on the same runtime version as the real one", () => {
+it("plays every minute once and in order, from Mia's clock-in to 7:05 AM", { timeout: 60_000 }, async () => {
+  const sandbox = await startSandbox({ configPath: join(root, "sandbox/app/wrangler.jsonc"), settings: SETTINGS, databases: DATABASES });
+  try {
+    await migrate(sandbox);
+    const played: number[] = [];
+    const recorded: Sandbox = {
+      ...sandbox,
+      cron(cron, time) {
+        expect(cron).toBe("* * * * *");
+        played.push(time.getTime());
+        return sandbox.cron(cron, time);
+      },
+    };
+    await playMissedForm(recorded, () => {});
+    const brisbane = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { timeZone: SETTINGS.TIME_ZONE });
+    expect(brisbane(played[0]!)).toBe("9:00:00 AM");
+    expect(brisbane(played.at(-1)!)).toBe("7:05:00 AM");
+    // 9:00 AM to 7:05 AM the next day, both included.
+    expect(played).toEqual(Array.from({ length: 22 * 60 + 5 + 1 }, (_, i) => played[0]! + i * 60_000));
+  } finally {
+    await sandbox.stop();
+  }
+});
+
+it("runs the app on the same runtime version and cron as the real one", () => {
   const [real, own] = ["wrangler.jsonc", "sandbox/app/wrangler.jsonc"].map((c) => unstable_readConfig({ config: join(root, c) }));
+  expect(real!.triggers.crons).not.toEqual([]);
+  expect(own!.triggers.crons).toEqual(real!.triggers.crons);
   expect(own!.compatibility_date).toBe(real!.compatibility_date);
   expect(own!.compatibility_flags).toEqual(real!.compatibility_flags);
 });

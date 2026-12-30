@@ -20,8 +20,9 @@ export const SETTINGS = {
 /** Each database binding and its id in ./wrangler.jsonc. */
 export const DATABASES = { DB: "sandbox-only" };
 
-/** How the story talks to ./worker.ts: when a webhook arrives, in Unix seconds, and where to read the messages sent. */
-export const ARRIVAL_HEADER = "x-sandbox-arrival";
+/** Where the story reads the messages sent, from ./worker.ts. */
 export const MESSAGES_PATH = "/sandbox/messages";
 
-export const MIA = { userId: 501, firstName: "Mia", lastName: "Example" };
+/** Mia's direct manager, and not an Admin. */
+export const SAM = { userId: 30, firstName: "Sam", lastName: "Sample" };
+export const MIA = { userId: 501, firstName: "Mia", lastName: "Example", directManager: SAM.userId };

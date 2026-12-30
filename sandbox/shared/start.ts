@@ -24,6 +24,8 @@ export interface Sandbox {
   fetch(path: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; text(): Promise<string>; json(): Promise<unknown> }>;
   /** Run the app's scheduled handler as if `cron`, one of its cron expressions, fired at `time`. */
   cron(cron: string, time: Date): Promise<void>;
+  /** The config's cron expressions. Nothing fires them but `cron`. */
+  readonly crons: readonly string[];
   /** One of the app's databases, to set it up. */
   database(binding: string): ReturnType<Miniflare["getD1Database"]>;
   /** Where each blocked call was going, oldest first. */
@@ -48,7 +50,11 @@ export async function startSandbox({ configPath, settings, databases }: SandboxO
   }
   if (!found.main) throw new Error(`${configPath} has no "main".`);
 
-  const { compatibilityDate, compatibilityFlags = [] } = found.workerOptions as { compatibilityDate?: string; compatibilityFlags?: string[] };
+  const { compatibilityDate, compatibilityFlags = [], cronTriggers = [] } = found.workerOptions as {
+    compatibilityDate?: string;
+    compatibilityFlags?: string[];
+    cronTriggers?: string[];
+  };
   if (!compatibilityDate) throw new Error(`${configPath} has no "compatibility_date".`);
   const blocked: string[] = [];
   const errors: string[] = [];
@@ -90,6 +96,7 @@ export async function startSandbox({ configPath, settings, databases }: SandboxO
       const { outcome } = await worker.scheduled({ scheduledTime: time, cron });
       if (outcome !== "ok") throw new Error(`The app's cron failed: ${outcome}`);
     },
+    crons: cronTriggers,
     database: (binding) => runtime.getD1Database(binding),
     blocked,
     errors,
