@@ -98,6 +98,14 @@ const OVERLAP = (start: string, end: string, row: string) => `(MIN(${row}.end_at
 const MOSTLY_WITHIN = (start: string, end: string, row: string) =>
   `(${OVERLAP(start, end, row)} > 0 AND ${OVERLAP(start, end, row)} * 2 >= ${end} - ${start})`;
 
+/**
+ * Whether a Shift can be folded into another: it's not yet checked, and no
+ * Reminder is claimed, so none may have gone out. `id` is an SQL value.
+ */
+const FOLDABLE = (id: string) =>
+  `(EXISTS (SELECT 1 FROM shifts u WHERE u.id = ${id} AND u.status IN (${UNCHECKED}) AND u.credited_submission_id IS NULL AND u.deleted_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM send_claims WHERE claim_key = 'reminder:' || ${id}))`;
+
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
 const MAX_JOINS = 10;
 
@@ -498,41 +506,48 @@ export class WorkList {
    * Join Shifts across the user's manual breaks (ADR-0001): a Shift with a
    * segment starting exactly where a break ends belongs to the Shift with a
    * segment ending exactly where that break starts. Deliveries can arrive in
-   * any order, so this runs after every write. Only a Shift not yet checked is
-   * folded in; it has had no sends, so nothing hangs off its row.
+   * any order, so this runs after every write. The later Shift is folded into the
+   * earlier one, or if only the later was checked, the earlier into it (#166).
+   * Only a {@link FOLDABLE} Shift is folded: it has had no sends, so nothing
+   * hangs off its row. The earlier one keeps its own check if the later was
+   * known too late to have one.
    */
   async #joinAcrossBreaks(userId: number, graceSeconds: number): Promise<void> {
     for (let i = 0; i < MAX_JOINS; i++) {
       const pair = await this.db
         .prepare(
-          `SELECT before.shift_id AS keep, after.shift_id AS fold
+          `SELECT CASE WHEN ${FOLDABLE("later.id")} THEN earlier.id ELSE later.id END AS keep,
+                  CASE WHEN ${FOLDABLE("later.id")} THEN later.id ELSE earlier.id END AS fold
            FROM manual_breaks b
            JOIN shift_segments before ON before.end_at = b.start_at
-           JOIN shifts kept ON kept.id = before.shift_id AND kept.user_id = b.user_id AND kept.deleted_at IS NULL
+           JOIN shifts earlier ON earlier.id = before.shift_id AND earlier.user_id = b.user_id AND earlier.deleted_at IS NULL
            JOIN shift_segments after ON after.start_at = b.end_at
-           JOIN shifts folded ON folded.id = after.shift_id AND folded.user_id = b.user_id
-           WHERE b.user_id = ? AND folded.id != kept.id AND folded.status IN (${UNCHECKED})
-             AND folded.credited_submission_id IS NULL AND folded.deleted_at IS NULL
+           JOIN shifts later ON later.id = after.shift_id AND later.user_id = b.user_id AND later.deleted_at IS NULL
+           WHERE b.user_id = ? AND later.id != earlier.id
+             AND (${FOLDABLE("later.id")} OR (${FOLDABLE("earlier.id")} AND later.status != 'too_late'))
            ORDER BY b.start_at LIMIT 1`,
         )
         .bind(userId)
         .first<{ keep: string; fold: string }>();
       if (!pair) return;
       await this.db.batch([
-        this.db.prepare("UPDATE shift_segments SET shift_id = ? WHERE shift_id = ?").bind(pair.keep, pair.fold),
-        this.db.prepare("UPDATE deleted_segments SET shift_id = ? WHERE shift_id = ?").bind(pair.keep, pair.fold),
+        // Each checks again that it's foldable: a cron run may have claimed its Reminder since.
+        this.db.prepare(`UPDATE shift_segments SET shift_id = ?1 WHERE shift_id = ?2 AND ${FOLDABLE("?2")}`).bind(pair.keep, pair.fold),
+        this.db.prepare(`UPDATE deleted_segments SET shift_id = ?1 WHERE shift_id = ?2 AND ${FOLDABLE("?2")}`).bind(pair.keep, pair.fold),
         // The folded Shift may carry what the kept one lacks: the Scheduled
-        // Shift's id (#24), or when it was restored (#162).
+        // Shift's id (#24), when it was restored (#162), or the first clock-in
+        // of a Shift already checked, so a form from then on counts (#166).
         this.db
           .prepare(
             `UPDATE shifts SET
+               start_at = MIN(shifts.start_at, f.start_at),
                scheduler_shift_id = COALESCE(shifts.scheduler_shift_id, f.scheduler_shift_id),
                restored_at = MAX(COALESCE(shifts.restored_at, f.restored_at), COALESCE(f.restored_at, shifts.restored_at))
-             FROM (SELECT scheduler_shift_id, restored_at FROM shifts WHERE id = ?1) AS f
+             FROM (SELECT start_at, scheduler_shift_id, restored_at FROM shifts WHERE id = ?1 AND ${FOLDABLE("?1")}) AS f
              WHERE shifts.id = ?2`,
           )
           .bind(pair.fold, pair.keep),
-        this.db.prepare("DELETE FROM shifts WHERE id = ?").bind(pair.fold),
+        this.db.prepare(`DELETE FROM shifts WHERE id = ?1 AND ${FOLDABLE("?1")}`).bind(pair.fold),
         ...this.#refreshTimes(pair.keep, graceSeconds),
       ]);
     }

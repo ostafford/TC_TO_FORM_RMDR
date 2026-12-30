@@ -378,6 +378,101 @@ describe("a Shift restored as a record we don't know (#164)", () => {
     });
   });
 
+  describe("one record restored as two parts, with a cron run between them (#166)", () => {
+    const lunch = { start: START + 3 * HOUR, end: START + 4 * HOUR };
+    const parts = { am: { start: START, end: lunch.start }, pm: { start: lunch.end, end: END } };
+    type Part = keyof typeof parts;
+    const other = (p: Part): Part => (p === "am" ? "pm" : "am");
+
+    const deleteWhole = async () => {
+      await h.webhook(event("clock_out"));
+      await remove("ta-1");
+    };
+    const addBreak = () => h.webhook(manualBreak({ eventType: "admin_add", userId: JORDAN.userId, id: "br-1", ...lunch }), { at: RESTORED });
+    async function restoreInParts(first: Part) {
+      await add(`ta-${first}`, parts[first], RESTORED);
+      await h.tick(RESTORED + MINUTE);
+      await add(`ta-${other(first)}`, parts[other(first)], RESTORED + 2 * MINUTE);
+      await h.tick(RESTORED + 3 * MINUTE);
+    }
+
+    describe.each(["am", "pm"] as const)("%s first", (first) => {
+      it("sends one Reminder with no form", async () => {
+        await deleteWhole();
+        await addBreak();
+        await restoreInParts(first);
+        expect(h.ct.dms).toHaveLength(1);
+      });
+
+      it("sends none when a form was submitted while it was deleted", async () => {
+        await deleteWhole();
+        submitted(END + 2 * HOUR);
+        await addBreak();
+        await restoreInParts(first);
+        expect(h.ct.dms).toEqual([]);
+      });
+
+      it("sends one for each part with no break between them", async () => {
+        await deleteWhole();
+        await restoreInParts(first);
+        expect(h.ct.dms).toHaveLength(2);
+      });
+    });
+
+    it("sends one Reminder when the break arrives last, before the second part's check", async () => {
+      await deleteWhole();
+      await add("ta-pm", parts.pm, RESTORED);
+      await h.tick(RESTORED + MINUTE);
+      await add("ta-am", parts.am, RESTORED + 2 * MINUTE);
+      await addBreak();
+      await h.tick(RESTORED + 3 * MINUTE);
+      expect(h.ct.dms).toHaveLength(1);
+    });
+
+    it.each(["am", "pm"] as const)("doesn't send a second Reminder when the first, for %s, got no answer", async (first) => {
+      await deleteWhole();
+      await addBreak();
+      h.ct.failNext("POST", "/chat/", null);
+      await restoreInParts(first);
+      await h.tick(RESTORED + 20 * MINUTE);
+      // It may have gone out, so it's never sent again.
+      expect(h.ct.callsTo("POST", `/chat/v1/conversations/privateMessage/${JORDAN.userId}`)).toHaveLength(1);
+    });
+
+    it("sends one Escalation, for the whole Shift", async () => {
+      h.ct.addUser({ userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" });
+      await deleteWhole();
+      await addBreak();
+      await restoreInParts("pm");
+      await h.tick(RESTORED + 15 * HOUR);
+      expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId, 20]);
+      expect(remindedOf()[1]).toBe("Shift: Tue 6 Oct, 9:00 am – 5:02 pm");
+    });
+
+    it("sends no Escalation when the form was submitted during the part restored last", async () => {
+      h.ct.addUser({ userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" });
+      await deleteWhole();
+      // No form_submission webhook: only a check can find it.
+      submitted(START + HOUR);
+      await addBreak();
+      await restoreInParts("pm");
+      await h.tick(RESTORED + 15 * HOUR);
+      expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+    });
+  });
+
+  it("a part first known too late to check doesn't take the other part's check with it (#166)", async () => {
+    const lunch = { start: START + 3 * HOUR, end: START + 4 * HOUR };
+    const late = END + 25 * HOUR;
+    await h.webhook(event("clock_out", { id: "ta-am", end: lunch.start }));
+    await h.webhook(manualBreak({ eventType: "clock_in", userId: JORDAN.userId, id: "br-1", start: lunch.start }));
+    // Nobody ended the break until the next day.
+    await h.webhook(event("admin_add", { id: "ta-pm", start: lunch.end }), { at: late });
+    await h.webhook(manualBreak({ eventType: "admin_edit", userId: JORDAN.userId, id: "br-1", ...lunch }), { at: late });
+    await h.tick(late + MINUTE);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
   describe("isn't mistaken for a different Shift the same day", () => {
     it.each([
       ["after it", { start: END + HOUR, end: END + 2 * HOUR }],
