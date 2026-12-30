@@ -1,14 +1,16 @@
 /**
- * Mia's Shift ends at 5:00 PM without the Compliance Form. Her Reminder comes
- * when the Grace Period ends at 5:30 PM. Her Escalation is due at 9:30 PM, but
- * Quiet Hours hold it, so Sam, her direct manager, gets an Escalation Summary
- * at 7:00 AM. The cron runs every minute, as it does live.
+ * Turns the made-up company (./company.ts) into a story the sandbox can play:
+ * what each person does becomes a webhook to the app, and what they should
+ * get becomes the words to look for. The cron runs every minute, as it does
+ * live, from 9:00 AM to 7:05 AM the next day.
  */
-import type { SentDm } from "../../test/worker/fake-connecteam.js";
-import { timeActivity } from "../../test/worker/webhooks.js";
+import type { FakeSubmission, SentDm } from "../../test/worker/fake-connecteam.js";
+import { formSubmission, timeActivity } from "../../test/worker/webhooks.js";
 import { startClock } from "../shared/clock.js";
+import { play, type Expected, type Step } from "../shared/play.js";
 import type { Sandbox } from "../shared/start.js";
-import { MESSAGES_PATH, MIA, SAM, SETTINGS } from "./settings.js";
+import { COMPANY, type Gets, type Person } from "./company.js";
+import { MESSAGES_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -19,84 +21,104 @@ const AHEAD = 10 * HOUR;
 const wallClock = new Intl.DateTimeFormat("en-US", { timeZone: SETTINGS.TIME_ZONE, hour: "numeric", minute: "2-digit" });
 const show = (at: number) => wallClock.format(at * 1000);
 
-type Person = { userId: number; firstName: string };
-
-/** Plays the story, saying each step. Throws if a message is missing, early, extra or to someone else. */
-export async function playMissedForm(sandbox: Sandbox, say: (line: string) => void): Promise<void> {
+/** Plays the whole company's day and night, saying each step. Throws if anyone's messages aren't as their entry says. */
+export async function playCompany(sandbox: Sandbox, say: (line: string) => void, company: Person[] = COMPANY): Promise<void> {
   // Today, as migration 0016 uses the real time.
   const today = Math.floor((Date.now() / 1000 + AHEAD) / DAY) * DAY - AHEAD;
-  const tomorrow = today + DAY;
-  const start = today + 9 * HOUR;
-  const end = today + 17 * HOUR;
-  // Written out, not worked out from the settings: a changed setting must fail the story.
-  const graceEnds = end + 30 * MINUTE;
-  const escalationDue = today + 21.5 * HOUR;
-  const quietHoursEnd = tomorrow + 7 * HOUR;
-
+  const at = (time: string) => {
+    const [, hour, minute, half, tomorrow] = /^(\d{1,2}):(\d\d) (AM|PM)( tomorrow)?$/.exec(time) ?? [];
+    if (!hour) throw new Error(`"${time}" isn't a time like "5:30 PM" or "7:00 AM tomorrow".`);
+    return today + (tomorrow ? DAY : 0) + ((Number(hour) % 12) + (half === "PM" ? 12 : 0)) * HOUR + Number(minute) * MINUTE;
+  };
+  const start = at("9:00 AM");
   // A minute early, so the 9:00 AM cron run is the first.
   const clock = startClock(sandbox, start - MINUTE);
-  const tell = (what: string) => say(`${show(clock.now).padStart(8)}  ${what}`);
 
-  /** A webhook from Mia's time clock, arriving now. */
-  async function deliver(eventType: "clock_in" | "clock_out") {
-    const payload = timeActivity({
-      eventType,
-      userId: MIA.userId,
-      id: "mia-shift-1",
-      start,
-      ...(eventType === "clock_out" ? { end } : {}),
-      timezone: SETTINGS.TIME_ZONE,
-    });
+  async function webhook(who: Person, payload: { eventType: string }) {
     const headers = { "x-webhook-secret": SETTINGS.CT_WEBHOOK_SECRET };
     const { status } = await clock.fetch("/webhook", { method: "POST", headers, body: JSON.stringify(payload) });
-    if (status !== 200) throw new Error(`The app answered ${status} to Mia's ${eventType}.`);
+    if (status !== 200) throw new Error(`${who.firstName}: the app answered ${status} to the ${payload.eventType} webhook.`);
+  }
+
+  const steps: Step[] = [];
+  for (const who of company) {
+    let clockedIn: number | undefined;
+    for (const did of who.day ?? []) {
+      const time = at(did.at);
+      if ("note" in did) {
+        steps.push({ at: time, what: did.note });
+        continue;
+      }
+      if (did.does === "clocks in") clockedIn = time;
+      const record = { userId: who.userId, id: `${who.firstName}-shift-1`, start: clockedIn ?? time, timezone: SETTINGS.TIME_ZONE };
+      const form: FakeSubmission = {
+        formSubmissionId: `${who.firstName}-form-${time}`,
+        formId: Number(SETTINGS.COMPLIANCE_FORM_ID),
+        submittingUserId: who.userId,
+        submissionTimestamp: time,
+      };
+      const what = did.does === "clocks out" && !who.day!.some((d) => "does" in d && d.does === "sends the form" && at(d.at) <= time) ? "clocks out without the Compliance Form" : did.does;
+      steps.push({
+        at: time,
+        what: `${who.firstName} ${what}`,
+        async run() {
+          if (did.does === "clocks in") await webhook(who, timeActivity({ ...record, eventType: "clock_in" }));
+          else if (did.does === "clocks out") await webhook(who, timeActivity({ ...record, eventType: "clock_out", end: time }));
+          else {
+            await sandbox.fetch(SUBMIT_PATH, { method: "POST", body: JSON.stringify(form) });
+            if (did.does === "sends the form") await webhook(who, formSubmission(form));
+          }
+        },
+      });
+    }
+  }
+
+  const fullName = (firstName: string) => {
+    const person = company.find((p) => p.firstName === firstName);
+    if (!person) throw new Error(`Nobody in the company is called ${firstName}.`);
+    return `${person.firstName} ${person.lastName}`;
+  };
+  const everyone = company.map((p) => fullName(p.firstName));
+  const others = (named: string[]) => everyone.filter((name) => !named.includes(name));
+
+  /** The words that make a message the one meant, and nobody else's. */
+  function expected(who: Person, gets: Gets): Expected {
+    const base = { at: at(gets.at), to: who.firstName };
+    if (gets.message === "Reminder") {
+      return { ...base, name: "Reminder", words: [`Hi ${who.firstName}`, "We haven't received your form for this shift yet."] };
+    }
+    if (gets.message === "Escalation") {
+      const about = fullName(gets.about);
+      return { ...base, name: `Escalation about ${gets.about}`, words: ["MISSING COMPLIANCE FORM\n", `Employee: ${about}\n`], without: others([about]) };
+    }
+    const named = gets.naming.map(fullName);
+    return {
+      ...base,
+      name: `Escalation Summary naming ${gets.naming.join(", ")}`,
+      words: [`MISSING COMPLIANCE FORMS (${named.length})`, ...named.map((n) => `- ${n} · `)],
+      without: others(named),
+    };
   }
 
   let seen = 0;
-  /** Every message sent since the last look, to anyone. */
-  async function newMessages(): Promise<SentDm[]> {
-    const { dms, posts } = (await (await sandbox.fetch(MESSAGES_PATH)).json()) as { dms: SentDm[]; posts: { text: string }[] };
-    if (posts.length) throw new Error(`The app raised a Failure Alert:\n${posts[0]!.text}`);
-    const fresh = dms.slice(seen);
-    seen = dms.length;
-    return fresh;
-  }
-
-  /** Go to `time`, with nothing sent to anyone on the way. If something is, the error starts with `expected`. */
-  async function nothingUntil(time: number, expected: string, what: string) {
-    await clock.goTo(time);
-    const sent = await newMessages();
-    if (sent.length) throw new Error(`${expected} at ${show(time)}, but ${sent.length} went out. The first went to user ${sent[0]!.userId}:\n${sent[0]!.text}`);
-    tell(what);
-  }
-
-  /** Go to `time`, where one message goes out: to `person`, with each of `words` in it. */
-  async function oneMessageAt(time: number, person: Person, name: string, words: string[]) {
-    await clock.goTo(time);
-    const [message, ...extra] = await newMessages();
-    const at = show(time);
-    if (!message) throw new Error(`${person.firstName} should have the ${name} at ${at}, but nothing went out.`);
-    if (extra.length) throw new Error(`${person.firstName} should have one message at ${at}, but ${extra.length + 1} went out.`);
-    if (message.userId !== person.userId || !words.every((w) => message.text.includes(w))) {
-      throw new Error(`The message at ${at} isn't ${person.firstName}'s ${name}. It went to user ${message.userId}:\n${message.text}`);
-    }
-    tell(`${person.firstName} gets a message, the ${name}:`);
-    for (const line of message.text.split("\n")) say(`          | ${line}`.trimEnd());
-  }
-
-  await clock.goTo(start);
-  await deliver("clock_in");
-  tell("Mia clocks in");
-  await clock.goTo(end);
-  await deliver("clock_out");
-  tell("Mia clocks out without the Compliance Form");
-
-  await nothingUntil(graceEnds - MINUTE, "Mia should have no messages", "Mia has no messages");
-  await oneMessageAt(graceEnds, MIA, "Reminder", ["We haven't received your form for this shift yet."]);
-  await nothingUntil(graceEnds + 5 * MINUTE, "Mia should have no more messages", "Still that one message");
-
-  await nothingUntil(escalationDue, "Sam should have no messages", "Mia's Escalation is due, but Quiet Hours hold it");
-  await nothingUntil(quietHoursEnd - MINUTE, "Sam should have no messages", "Sam has no messages");
-  await oneMessageAt(quietHoursEnd, SAM, "Escalation Summary", ["MISSING COMPLIANCE FORMS (1)", `${MIA.firstName} ${MIA.lastName}`]);
-  await nothingUntil(quietHoursEnd + 5 * MINUTE, "Nobody should have more messages", "Nothing more. Mia still has only her Reminder");
+  await play(
+    {
+      people: company.map((p) => p.firstName),
+      steps,
+      expected: company.flatMap((who) => (who.gets ?? []).map((gets) => expected(who, gets))),
+      until: at("7:05 AM tomorrow"),
+    },
+    {
+      clock,
+      show,
+      say,
+      async newMessages() {
+        const { dms, posts } = (await (await sandbox.fetch(MESSAGES_PATH)).json()) as { dms: SentDm[]; posts: { text: string }[] };
+        if (posts.length) throw new Error(`The app raised a Failure Alert:\n${posts[0]!.text}`);
+        const fresh = dms.slice(seen);
+        seen = dms.length;
+        return fresh.map(({ userId, text }) => ({ to: company.find((p) => p.userId === userId)?.firstName ?? `user ${userId}`, text }));
+      },
+    },
+  );
 }

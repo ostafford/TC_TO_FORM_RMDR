@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { startSandbox, type Sandbox } from "../shared/start.js";
 import { migrate } from "./database.js";
 import { DATABASES, SETTINGS } from "./settings.js";
-import { playMissedForm } from "./story.js";
+import { playCompany } from "./story.js";
 
 const say = (line: string) => console.log(line);
 
@@ -16,7 +16,7 @@ try {
   });
   say("\nSandbox: made-up data and a pretend Connecteam. Nothing real is in reach.");
   say(`New database, ${await migrate(sandbox)} migrations.\n`);
-  await playMissedForm(sandbox, say);
+  await playCompany(sandbox, say);
   if (sandbox.blocked.length) throw new Error("The app tried to call something outside the sandbox.");
   say("\n✓ Everything went as the story says.");
 } catch (e) {

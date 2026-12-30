@@ -95,7 +95,7 @@ the [runbook](docs/RUNBOOK.md).
 ```sh
 npm run typecheck
 npm test                  # unit tests and Worker tests against a fake Connecteam
-npm run sandbox           # the whole app on made-up data: Mia misses her Compliance Form, and her manager hears at 7 am
+npm run sandbox           # the whole app on made-up data: a company of eight lives through a day and a night, and it prints who got what
 npm run test:integration  # live API tests; they skip themselves without .dev.vars
 ```
 

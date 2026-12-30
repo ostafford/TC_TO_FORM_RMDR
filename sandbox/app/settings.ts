@@ -23,6 +23,5 @@ export const DATABASES = { DB: "sandbox-only" };
 /** Where the story reads the messages sent, from ./worker.ts. */
 export const MESSAGES_PATH = "/sandbox/messages";
 
-/** Mia's direct manager, and not an Admin. */
-export const SAM = { userId: 30, firstName: "Sam", lastName: "Sample" };
-export const MIA = { userId: 501, firstName: "Mia", lastName: "Example", directManager: SAM.userId };
+/** Where the story has someone send a form to the pretend Connecteam, in ./worker.ts. */
+export const SUBMIT_PATH = "/sandbox/submit";

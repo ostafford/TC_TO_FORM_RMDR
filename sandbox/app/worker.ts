@@ -4,14 +4,23 @@
  */
 import type { Env } from "../../src/env.js";
 import { createWorker } from "../../src/index.js";
-import { FakeConnecteam } from "../../test/worker/fake-connecteam.js";
+import { FakeConnecteam, type FakeSubmission } from "../../test/worker/fake-connecteam.js";
 import { ARRIVAL_HEADER } from "../shared/clock.js";
-import { MESSAGES_PATH, MIA, SAM, SETTINGS } from "./settings.js";
+import { COMPANY } from "./company.js";
+import { MESSAGES_PATH, SETTINGS, SUBMIT_PATH } from "./settings.js";
 
-const connecteam = new FakeConnecteam({ apiKey: SETTINGS.CT_API_KEY })
-  .addUser(MIA)
-  .addUser(SAM)
-  .addForm(Number(SETTINGS.COMPLIANCE_FORM_ID), "Daily Safety Checklist");
+const connecteam = new FakeConnecteam({ apiKey: SETTINGS.CT_API_KEY }).addForm(Number(SETTINGS.COMPLIANCE_FORM_ID), "Daily Safety Checklist");
+for (const { userId, firstName, lastName, role, left, manager } of COMPANY) {
+  connecteam.addUser({
+    userId,
+    firstName,
+    lastName,
+    // In the API an Admin is a `manager`: docs/research/admin-usertype-and-direct-manager.md.
+    ...(role ? { userType: role === "owner" ? "owner" : "manager" } : {}),
+    ...(left ? { isArchived: true } : {}),
+    ...(manager ? { directManager: COMPANY.find((p) => p.firstName === manager)!.userId } : {}),
+  });
+}
 
 let arrival = 0;
 const app = createWorker({ fetchImpl: connecteam.fetch, now: () => arrival });
@@ -19,9 +28,13 @@ const app = createWorker({ fetchImpl: connecteam.fetch, now: () => arrival });
 export default {
   ...app,
   async fetch(request, env, ctx) {
+    const { pathname } = new URL(request.url);
     // For the story: every message the pretend Connecteam was asked to send.
-    if (new URL(request.url).pathname === MESSAGES_PATH) {
-      return Response.json({ dms: connecteam.dms, posts: connecteam.posts });
+    if (pathname === MESSAGES_PATH) return Response.json({ dms: connecteam.dms, posts: connecteam.posts });
+    // For the story: someone sends a form. The app hears of it only by webhook, or by asking.
+    if (pathname === SUBMIT_PATH) {
+      connecteam.submit(await request.json<FakeSubmission>());
+      return new Response();
     }
     arrival = Number(request.headers.get(ARRIVAL_HEADER));
     if (!arrival) throw new Error(`No ${ARRIVAL_HEADER} header.`);
