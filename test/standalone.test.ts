@@ -1,5 +1,5 @@
 /**
- * User story 71: the project installs on its own. Nothing in `src/` or
+ * User story 71: the project installs on its own. Nothing in `src/`, `sandbox/` or
  * `scripts/` imports from a sibling project (EH_Webhook's client was copied
  * in, not imported), and every package it names is one it installs itself.
  */
@@ -35,7 +35,7 @@ const packageOf = (spec: string) => spec.split("/").slice(0, spec.startsWith("@"
 const isBuiltin = (spec: string) => spec.startsWith("node:") || builtinModules.includes(spec);
 
 describe("the project stands alone (US 71)", () => {
-  const files = [...sources("src"), ...sources("scripts")];
+  const files = [...sources("src"), ...sources("scripts"), ...sources("sandbox")];
 
   it("finds the source files to check", () => {
     expect(files.length).toBeGreaterThan(10);
