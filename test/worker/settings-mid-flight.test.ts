@@ -8,7 +8,7 @@
  * Hours: ./quiet-hours.test.ts).
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { FORM_ID, formSubmission, harness, resetDb, timeActivity } from "./harness.js";
+import { FORM_ID, formSubmission, harness, resetDb, taskCompleted, timeActivity } from "./harness.js";
 import type { FakeSubmission, FakeUser } from "./fake-connecteam.js";
 
 const MINUTE = 60;
@@ -143,6 +143,87 @@ describe("a Compliance Form switch", () => {
     expect(reminders()).toHaveLength(1);
     await h.tick(syd(5, 17, 30) + DELAY);
     expect(escalatedTo()).toEqual([OWNER.userId, ADMIN.userId].sort());
+  });
+});
+
+describe("the old Compliance Form deleted after the switch (#150)", () => {
+  const TASK_ON = { REMINDER_TASK_ENABLED: "true", TASK_BOARD_ID: "board-7" };
+  const blocked = () => h.ct.posts.filter((p) => p.text.includes("FORM NOT FOUND"));
+  const theTask = () => [...h.ct.tasks.values()][0]!;
+
+  /** Jordan is mid-Shift when the form is switched, then the old one is deleted. */
+  async function switchedAndDeleted() {
+    await h.tick(START - HOUR);
+    await h.webhook(shift("ta-1", START));
+    await switchForm();
+    await h.tick(START + HOUR);
+    h.ct.forms.delete(FORM_ID);
+    await h.webhook(shift("ta-1", START, END));
+  }
+
+  it("a Shift that accepts both still gets its Reminder and Escalation when nothing was submitted, with no form block", async () => {
+    await switchedAndDeleted();
+    await h.tick(DUE);
+    expect(reminders()).toHaveLength(1);
+    expect(reminders()[0]!.text).toContain("Form: New Checklist");
+    await h.tick(DUE + DELAY);
+    expect(escalatedTo()).toEqual([OWNER.userId, ADMIN.userId].sort());
+    await h.tick(DUE + DELAY + MINUTE);
+    expect(blocked()).toEqual([]);
+  });
+
+  it("a submission of the new form still counts at the end of the Grace Period", async () => {
+    await switchedAndDeleted();
+    h.ct.submit(submission(NEW_FORM, END + 10 * MINUTE));
+    await h.tick(DUE);
+    await h.tick(DUE + DELAY);
+    expect(h.ct.dms).toEqual([]);
+    expect(checkedForms()).toEqual([FORM_ID, NEW_FORM]); // credited at the first check
+  });
+
+  it("a submission of the new form still counts at the escalation point", async () => {
+    await switchedAndDeleted();
+    await h.tick(DUE);
+    h.ct.submit(submission(NEW_FORM, DUE + HOUR));
+    await h.tick(DUE + DELAY);
+    expect(reminders()).toHaveLength(1);
+    expect(escalatedTo()).toEqual([]);
+  });
+
+  it("the tick check: without a submission of the new form, the tick DM goes out", async () => {
+    setUp(TASK_ON);
+    await switchedAndDeleted();
+    await h.tick(DUE);
+    await h.webhook(taskCompleted(theTask(), DUE + HOUR));
+    await h.tick(DUE + HOUR + MINUTE);
+    expect(reminders()).toHaveLength(2);
+    expect(reminders()[1]!.text).toContain("Ticking the task doesn't submit the form.");
+    expect(blocked()).toEqual([]);
+  });
+
+  it("the tick check: a submission of the new form closes the task", async () => {
+    setUp(TASK_ON);
+    await switchedAndDeleted();
+    await h.tick(DUE);
+    await h.webhook(taskCompleted(theTask(), DUE + HOUR));
+    h.ct.submit(submission(NEW_FORM, DUE + 50 * MINUTE));
+    await h.tick(DUE + HOUR + MINUTE);
+    expect(reminders()).toHaveLength(1);
+    expect(theTask().status).toBe("completed");
+  });
+
+  it("the hourly Reminder Task re-check: a submission of the new form closes the task", async () => {
+    setUp(TASK_ON);
+    await switchedAndDeleted();
+    await h.tick(DUE);
+    await h.tick(DUE + DELAY);
+    await h.tick(DUE + DELAY + HOUR);
+    expect(theTask().status).toBe("published");
+    h.ct.submit(submission(NEW_FORM, DUE + DELAY + 90 * MINUTE));
+    await h.tick(DUE + DELAY + 2 * HOUR);
+    expect(theTask().status).toBe("completed");
+    await h.tick(DUE + DELAY + 2 * HOUR + MINUTE);
+    expect(blocked()).toEqual([]);
   });
 });
 

@@ -20,7 +20,11 @@ export interface CheckDeps {
   now: number;
 }
 
-/** `true` when a submission now counts for this Shift; a failed call is passed back as is. */
+/**
+ * `true` when a submission now counts for this Shift; a failed call is passed
+ * back as is. A 404 means that form is gone (#150): one from before a switch is
+ * skipped, and the current Compliance Form is noted as gone too.
+ */
 export async function submittedFor(
   shift: Pick<ShiftRow, "id" | "userId" | "startAt" | "formIds">,
   toSeconds: number,
@@ -32,7 +36,15 @@ export async function submittedFor(
       fromSeconds: shift.startAt,
       toSeconds,
     });
-    if (found.outcome !== "ok") return found;
+    if (found.outcome !== "ok") {
+      if (found.status === 404) {
+        // An old one (#30) can't be submitted any more, so the rest decide; the
+        // current one is a block (#34).
+        if (formId !== deps.settings.complianceFormId) continue;
+        deps.ct.gone.add("form");
+      }
+      return found;
+    }
     for (const submission of found.data) {
       const creditedTo = await creditSubmission(deps.store, submission, creditRules(deps.settings), deps.now);
       if (creditedTo === shift.id) return { outcome: "ok", data: true };

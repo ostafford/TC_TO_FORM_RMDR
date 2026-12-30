@@ -26,4 +26,12 @@ describe("the fake Connecteam", () => {
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: "No authentication provided" });
   });
+
+  // As tested live (fake-vs-reality research); it answered 200 with an empty list until #150.
+  it("answers 404 to a call for the submissions of a form that doesn't exist", async () => {
+    const url = "https://api.connecteam.com/forms/v1/forms/9001/form-submissions?userIds=501";
+    const res = await ct.fetch(url, { headers: { "X-API-KEY": "the-key" } });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ detail: "Form not found" });
+  });
 });

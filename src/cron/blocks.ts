@@ -3,8 +3,9 @@
  *  - key: Connecteam rejected the API key (a 401 or 403 on any call). Every
  *    step waits: the run stops at once.
  *  - form, publisher, board: the Compliance Form, the custom publisher or the
- *    task board is gone (a 404 on the form, a 404 "Sender id not found", a
- *    400 on a create naming the board). Only the steps that need it wait.
+ *    task board is gone (a 404 on the form or its submissions, a 404 "Sender
+ *    id not found", a 400 on a create naming the board). Only the steps that
+ *    need it wait.
  * A block lifts once its setting changes, as the alert's Action asks (the
  * client reran that setup step; the key is compared by hash, never stored).
  * The key and the form, which one call can test, are also re-checked every
@@ -20,12 +21,14 @@ import { fullName, undelivered } from "./backoff.js";
 import type { DueStepDeps } from "./dueSteps.js";
 
 /** The steps that can be held, and the blocks besides the key that hold each. */
-export type HeldStep = "shift" | "task_create" | "tick";
+export type HeldStep = "shift" | "task_create" | "tick" | "recheck";
 const NEEDS: Record<HeldStep, Block[]> = {
   // The Reminder and the Escalation: the form's name, sent as the publisher.
   shift: ["form", "publisher"],
   task_create: ["form", "board"],
   tick: ["form", "publisher"],
+  // The hourly Reminder Task re-check only lists the form's submissions (#150).
+  recheck: ["form"],
 };
 
 /** The sends each block holds, skipped when it lifts if more than an hour overdue. */

@@ -7,7 +7,7 @@
  * 80% used alert too. Each alerts once and gets an all clear on recovery.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { ALERTS_CHANNEL, FORM_ID, formSubmission, harness, resetDb, taskCompleted, timeActivity } from "./harness.js";
+import { ALERTS_CHANNEL, FORM_ID, deletion, formSubmission, harness, resetDb, taskCompleted, timeActivity } from "./harness.js";
 import type { FakeUser } from "./fake-connecteam.js";
 
 const MINUTE = 60;
@@ -163,10 +163,12 @@ describe("a setting pointing at something gone", () => {
         "Cause: deleted or no longer available\n\n" +
         'Action: rerun setup step "Compliance Form".',
     ]);
+    // Found by the submission check, the first call to need the form (#150).
+    const formCalls = () => h.ct.calls.filter((c) => c.path.startsWith(FORM)).map((c) => c.path);
     for (let m = 2; m < 15; m++) await h.tick(DUE + m * MINUTE);
-    expect(h.ct.callsTo("GET", FORM)).toHaveLength(1);
+    expect(formCalls()).toEqual([`${FORM}/form-submissions`]);
     await h.tick(DUE + 15 * MINUTE); // re-checked: still gone
-    expect(h.ct.callsTo("GET", FORM)).toHaveLength(2);
+    expect(formCalls()).toEqual([`${FORM}/form-submissions`, FORM]);
 
     h.ct.addForm(9002, "New Checklist");
     h.configure({ COMPLIANCE_FORM_ID: "9002" });
@@ -200,6 +202,149 @@ describe("a setting pointing at something gone", () => {
     expect(h.ct.dms).toEqual([]);
     await h.tick(DUE + 15 * MINUTE);
     expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+  });
+
+  it("the Compliance Form: uses up none of a step's tries while it waits (#150)", async () => {
+    await clockOut();
+    h.ct.forms.delete(FORM_ID);
+    await h.tick(DUE);
+    h.ct.addForm(FORM_ID, "Daily Safety Checklist").failAll("POST", DMS, 503);
+    const lifted = DUE + 15 * MINUTE;
+    for (let m = 0; m <= 64; m++) await h.tick(lifted + m * MINUTE);
+    expect(h.ct.calls.filter((c) => c.path.startsWith(DMS))).toHaveLength(7);
+  });
+
+  it("the Compliance Form, deleted after the Reminder: alerts at the escalation point and holds the Escalation until it's back (#150)", async () => {
+    await clockOut();
+    await h.tick(DUE);
+    h.ct.forms.delete(FORM_ID);
+    await h.tick(DUE + DELAY);
+    await h.tick(DUE + DELAY + MINUTE);
+    expect(posts()).toEqual([expect.stringContaining("ALERT · FORM NOT FOUND")]);
+    expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+
+    h.ct.addForm(FORM_ID, "Daily Safety Checklist");
+    await h.tick(DUE + DELAY + 15 * MINUTE);
+    expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId, ADMIN.userId]);
+  });
+
+  describe("the Compliance Form, deleted with a Reminder Task open (#150)", () => {
+    const ESCALATE = DUE + DELAY;
+    const theTask = () => [...h.ct.tasks.values()][0];
+    const checks = () => h.ct.callsTo("GET", `${FORM}/form-submissions`).length;
+    const notFound = () => posts().filter((t) => t.startsWith("ALERT · FORM NOT FOUND"));
+
+    beforeEach(async () => {
+      setUp({ REMINDER_TASK_ENABLED: "true", TASK_BOARD_ID: "board-7" });
+      await clockOut();
+    });
+
+    it("the tick check alerts at once and waits; the tick DM goes out once the form is back", async () => {
+      await h.tick(DUE);
+      h.ct.forms.delete(FORM_ID);
+      const ticked = DUE + HOUR;
+      await h.webhook(taskCompleted(theTask()!, ticked));
+      const before = checks();
+      for (let m = 1; m < 16; m++) await h.tick(ticked + m * MINUTE);
+      expect(checks()).toBe(before + 1);
+      expect(notFound()).toHaveLength(1);
+      expect(h.ct.dms).toHaveLength(1);
+
+      h.ct.addForm(FORM_ID, "Daily Safety Checklist");
+      await h.tick(ticked + 16 * MINUTE);
+      expect(h.ct.dms).toHaveLength(2);
+      expect(h.ct.dms[1]!.text).toContain("Ticking the task doesn't submit the form.");
+    });
+
+    it("the hourly re-check alerts at once and waits, without calling again each minute, and closes the task once the form is back", async () => {
+      await h.tick(DUE);
+      await h.tick(ESCALATE);
+      h.ct.forms.delete(FORM_ID);
+      const recheck = ESCALATE + HOUR;
+      const before = checks();
+      for (let m = 0; m < 15; m++) await h.tick(recheck + m * MINUTE);
+      expect(checks()).toBe(before + 1);
+      expect(notFound()).toHaveLength(1);
+
+      h.ct.addForm(FORM_ID, "Daily Safety Checklist");
+      h.ct.submit({ formSubmissionId: "s-1", formId: FORM_ID, submittingUserId: JORDAN.userId, submissionTimestamp: ESCALATE + 10 * MINUTE });
+      await h.tick(recheck + 15 * MINUTE);
+      expect(theTask()?.status).toBe("completed");
+    });
+
+    it("a task still open 7 days after the Shift is removed even while the form is gone", async () => {
+      await h.tick(DUE);
+      await h.tick(ESCALATE);
+      h.ct.forms.delete(FORM_ID);
+      await h.tick(ESCALATE + HOUR);
+      await h.tick(END + 7 * 24 * HOUR);
+      expect(theTask()).toBeUndefined();
+    });
+
+    it("a submission credited while the form is gone still closes its task", async () => {
+      await h.tick(DUE);
+      await h.tick(ESCALATE);
+      h.ct.forms.delete(FORM_ID);
+      await h.tick(ESCALATE + HOUR);
+      const at = ESCALATE + 50 * MINUTE;
+      await h.webhook(formSubmission({ formSubmissionId: "s-1", formId: FORM_ID, submittingUserId: JORDAN.userId, submissionTimestamp: at }));
+      await h.tick(ESCALATE + HOUR + MINUTE);
+      expect(theTask()?.status).toBe("completed");
+    });
+
+    describe("a ticked task, its tick check waiting for the form", () => {
+      const ticked = DUE + HOUR;
+
+      beforeEach(async () => {
+        await h.tick(DUE);
+        h.ct.forms.delete(FORM_ID);
+        await h.webhook(taskCompleted(theTask()!, ticked));
+        await h.tick(ticked + MINUTE);
+        expect(theTask()?.status).toBe("published");
+      });
+
+      it("is still closed when a submission is credited", async () => {
+        const at = ticked - 5 * MINUTE;
+        await h.webhook(formSubmission({ formSubmissionId: "s-1", formId: FORM_ID, submittingUserId: JORDAN.userId, submissionTimestamp: at }));
+        await h.tick(ticked + 2 * MINUTE);
+        expect(theTask()?.status).toBe("completed");
+      });
+
+      it("is still removed when the Shift is deleted", async () => {
+        await h.webhook(deletion({ userId: JORDAN.userId, id: `ta-${JORDAN.userId}`, at: ticked + MINUTE }));
+        await h.tick(ticked + 2 * MINUTE);
+        expect(theTask()).toBeUndefined();
+      });
+
+      it("is still removed 7 days after the Shift", async () => {
+        await h.tick(END + 7 * 24 * HOUR);
+        expect(theTask()).toBeUndefined();
+      });
+    });
+
+    it("one re-check finding it gone holds the others due in the same run", async () => {
+      await clockOut(AVERY);
+      await h.tick(DUE);
+      await h.tick(ESCALATE);
+      h.ct.forms.delete(FORM_ID);
+      const before = checks();
+      await h.tick(ESCALATE + HOUR);
+      expect(checks()).toBe(before + 1);
+    });
+
+    it("found gone when creating the task: the create waits, and goes ahead once it's back", async () => {
+      h.ct.failNext("POST", TASKS, 503);
+      await h.tick(DUE);
+      h.ct.forms.delete(FORM_ID);
+      await h.tick(DUE + MINUTE);
+      await h.tick(DUE + 2 * MINUTE);
+      expect(notFound()).toHaveLength(1);
+      expect(theTask()).toBeUndefined();
+
+      h.ct.addForm(FORM_ID, "Daily Safety Checklist");
+      await h.tick(DUE + 16 * MINUTE);
+      expect(theTask()?.status).toBe("published");
+    });
   });
 
   it("the publisher: DMs wait; its alert can't be posted as it either; a new publisher lifts it and late sends are skipped", async () => {
