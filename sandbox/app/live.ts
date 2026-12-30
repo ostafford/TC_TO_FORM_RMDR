@@ -2,4 +2,4 @@
  * The commit that's live now, in full. Update it at each go-live
  * (docs/RUNBOOK.md, "Updating"). `npm run sandbox:upgrade` goes live from it.
  */
-export const LIVE_COMMIT = "128938d90fc7aaded4a1b7b9752fd14f63be97a6";
+export const LIVE_COMMIT = "89690ccd1028a7958a2f2d05a29ef44e4c8a5b45";
