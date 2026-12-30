@@ -645,6 +645,26 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
     expect(h.ct.dms).toHaveLength(1);
   });
 
+  it("a different Shift still clocked in when the old one is deleted gets its own Reminder", async () => {
+    const evening = { start: END - 4 * MINUTE, end: END + 4 * HOUR };
+    await h.webhook(event("clock_out"));
+    await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-evening", start: evening.start }));
+    await h.tick(END + GRACE);
+    await remove("ta-1", END + GRACE + MINUTE);
+    await h.webhook(event("clock_out", { id: "ta-evening", ...evening }));
+    await h.tick(evening.end + GRACE);
+    expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm", "Shift: Tue 6 Oct, 4:58 pm – 9:02 pm"]);
+  });
+
+  it("a different Shift, in hours the old one no longer covers since an edit, gets its own Reminder", async () => {
+    await h.webhook(event("clock_out"));
+    await h.tick(END + GRACE);
+    await h.webhook({ ...event("admin_edit", { start: START + 4 * HOUR }), eventTimestamp: REPLACED });
+    await add("ta-morning", { start: START - 5 * MINUTE, end: START + 3 * HOUR }, REPLACED + MINUTE);
+    await h.tick(REPLACED + 2 * MINUTE);
+    expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm", "Shift: Tue 6 Oct, 8:55 am – 12:00 pm"]);
+  });
+
   describe("recorded during the old one's Grace Period, and ending later", () => {
     const later = { start: START - 5 * MINUTE, end: END + 10 * MINUTE };
 
@@ -722,6 +742,19 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm", "Shift: Tue 6 Oct, 8:55 am – 5:12 pm"]);
     });
 
+    it("keeps its own check when an edit that outdates the delete is handled at the same moment", async () => {
+      await h.webhook(event("clock_out"));
+      await add("ta-2", later, END + 15 * MINUTE);
+      await h.tick(END + GRACE);
+      h.beforeFold = async () => {
+        await h.webhook({ ...event("admin_edit"), eventTimestamp: END + GRACE + 2 * MINUTE });
+      };
+      await remove("ta-1", END + GRACE + MINUTE);
+      expect(h.beforeFold).toBeNull();
+      await h.tick(later.end + GRACE);
+      expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm", "Shift: Tue 6 Oct, 8:55 am – 5:12 pm"]);
+    });
+
     it("leaves a different Shift, overlapping it by a few minutes, its own check", async () => {
       await h.webhook(event("clock_out"));
       await add("ta-other", { start: END - 5 * MINUTE, end: END + 2 * HOUR }, END + 10 * MINUTE);
@@ -729,6 +762,37 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       await remove("ta-1", END + GRACE + MINUTE);
       await h.tick(END + 2 * HOUR + GRACE);
       expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm", "Shift: Tue 6 Oct, 4:57 pm – 7:02 pm"]);
+    });
+
+    it("replacing one never clocked out of, isn't reminded again", async () => {
+      const schedulerShiftId = "6a4765acf53a91b0ea084fb4:74692f68-51e8-4e4e-a8c8-cd4ac8918446";
+      h.ct.addScheduler(10).addScheduledShift({ schedulerId: 10, id: schedulerShiftId, start: START, end: END, userId: JORDAN.userId });
+      await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-1", start: START, schedulerShiftId }));
+      await h.tick(START + MINUTE);
+      await h.tick(END);
+      await add("ta-2", later, END + 15 * MINUTE);
+      await h.tick(END + GRACE);
+      expect(h.ct.dms).toHaveLength(1);
+      await remove("ta-1", END + GRACE + MINUTE);
+      await h.tick(later.end + GRACE);
+      expect(h.ct.dms).toHaveLength(1);
+    });
+
+    it.each([
+      ["ta-am", "ta-pm"],
+      ["ta-pm", "ta-am"],
+    ])("replacing two parts around a break, %s deleted first, isn't reminded again", async (first, second) => {
+      const lunch = { start: START + 3.5 * HOUR, end: START + 4.5 * HOUR };
+      await h.webhook(event("clock_out", { id: "ta-am", start: START, end: lunch.start }));
+      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...lunch }));
+      await h.webhook(event("clock_out", { id: "ta-pm", start: lunch.end, end: END }));
+      await add("ta-2", later, END + 15 * MINUTE);
+      await h.tick(END + GRACE);
+      expect(h.ct.dms).toHaveLength(1);
+      await remove(first, END + GRACE + MINUTE);
+      await remove(second, END + GRACE + MINUTE);
+      await h.tick(later.end + GRACE);
+      expect(h.ct.dms).toHaveLength(1);
     });
 
     it("whose place another record in the Shift already took keeps its own check", async () => {

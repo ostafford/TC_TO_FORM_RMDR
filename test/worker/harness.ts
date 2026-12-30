@@ -61,6 +61,11 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
           h.beforeCredit = null;
           await hook();
         }
+        if (h.beforeFold && sql.trimStart().startsWith("UPDATE shift_segments SET shift_id")) {
+          const hook = h.beforeFold;
+          h.beforeFold = null;
+          await hook();
+        }
         return db.batch(statements);
       };
     },
@@ -97,6 +102,13 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
      * older delivery with it (#151). Back to `null` once it has run.
      */
     beforeDelete: null as (() => Promise<void>) | null,
+
+    /**
+     * Runs once, just before the Worker next folds one Shift into another,
+     * after it has chosen which: for racing an edit with it (#167). Back to
+     * `null` once it has run.
+     */
+    beforeFold: null as (() => Promise<void>) | null,
 
     /** While set, any D1 statement it matches fails (#145). */
     failSql: null as RegExp | null,
