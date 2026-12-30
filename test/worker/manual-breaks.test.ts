@@ -443,6 +443,38 @@ describe("a Shift with a break, added by an Admin the next day (#169)", () => {
     expect(remindedOf()).toEqual(WHOLE);
   });
 
+  const DAY = 24 * HOUR;
+
+  it.each([
+    ["its end is edited later", () => addSegment("ta-am", START, FIVE, ADDED + 30 * DAY, "admin_edit")],
+    ["its afternoon is added", () => add("afternoon", ADDED + 30 * DAY)],
+  ])("stays unchecked when %s weeks after", async (_, change) => {
+    await add("break", ADDED);
+    await add("morning", ADDED);
+    await change();
+    await h.tick(ADDED + 30 * DAY + MINUTE);
+    await h.tick(ADDED + 31 * DAY);
+    expect(h.ct.calls).toEqual([]);
+  });
+
+  it("whose morning was too late doesn't take the next day's form when its break has no end", async () => {
+    await add("morning", ADDED);
+    await h.webhook({ ...manualBreak({ eventType: "admin_add", userId: user, id: "br-1", start: LUNCH }), eventTimestamp: ADDED }, { at: ADDED });
+    await addSegment("ta-next", nextDay(9), nextDay(17), nextDay(17), "clock_out");
+    submitted(nextDay(16));
+    await h.tick(nextDay(17, 30));
+    expect(h.ct.dms).toEqual([]);
+  });
+
+  it("still open when a morning too late to check is added is checked once it ends", async () => {
+    await segment("clock_in", "ta-pm", ONE);
+    await add("break", nextDay(17, 1));
+    await add("morning", nextDay(17, 1));
+    await addSegment("ta-pm", ONE, FIVE, nextDay(18), "admin_edit");
+    await h.tick(nextDay(18, 1));
+    expect(remindedOf()).toEqual(WHOLE);
+  });
+
   it.each(["ta-pm", "ta-pm2"])("gets one Reminder when its afternoon is deleted, then restored as %s", async (id) => {
     await add("break", ADDED);
     await add("morning", ADDED);
