@@ -302,19 +302,27 @@ describe("a break an Admin adds later, splitting a finished record into new ids"
 describe("a Shift with a break, added by an Admin the next day (#169)", () => {
   /** The next day at `hour`, Sydney. */
   const nextDay = (hour: number, minute = 0) => syd(24 + hour, minute);
-  const NOON = syd(12);
   const ONE = syd(13);
   const FIVE = syd(17);
   /** Over 24 hours after the morning and the break ended, under 24 after the afternoon did. */
   const ADDED = nextDay(14);
 
   const deliveries = {
-    morning: () => timeActivity({ eventType: "admin_add", userId: user, id: "ta-am", start: START, end: NOON }),
-    break: () => manualBreak({ eventType: "admin_add", userId: user, id: "br-1", start: NOON, end: ONE }),
+    morning: () => timeActivity({ eventType: "admin_add", userId: user, id: "ta-am", start: START, end: LUNCH }),
+    break: () => manualBreak({ eventType: "admin_add", userId: user, id: "br-1", start: LUNCH, end: ONE }),
     afternoon: () => timeActivity({ eventType: "admin_add", userId: user, id: "ta-pm", start: ONE, end: FIVE }),
   };
   type Delivery = keyof typeof deliveries;
   const add = (what: Delivery, at: number) => h.webhook({ ...deliveries[what](), eventTimestamp: at }, { at });
+
+  const submitted = (at: number) =>
+    h.ct.submit({ formSubmissionId: "s-1", formId: FORM_ID, submittingUserId: user, submissionTimestamp: at });
+
+  const addSegment = (id: string, start: number, end: number, at = ADDED, eventType = "admin_add") =>
+    h.webhook({ ...timeActivity({ eventType, userId: user, id, start, end }), eventTimestamp: at }, { at });
+  const remove = (id: string, at: number) => h.webhook(deletion({ userId: user, id, at }), { at });
+  const remindedOf = () => h.ct.dms.map((d) => d.text.match(/Shift: .*/)?.[0]);
+  const WHOLE = ["Shift: Tue 6 Oct, 9:00 am – 5:00 pm"];
 
   const orders: Delivery[][] = [
     ["break", "morning", "afternoon"],
@@ -330,7 +338,7 @@ describe("a Shift with a break, added by an Admin the next day (#169)", () => {
       for (const what of order) await add(what, ADDED);
       await h.tick(ADDED + MINUTE);
       await h.tick(ADDED + HOUR);
-      expect(h.ct.dms.map((d) => d.text.match(/Shift: .*/)?.[0])).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:00 pm"]);
+      expect(remindedOf()).toEqual(WHOLE);
     });
 
     it("gets one Reminder with a cron run after each", async () => {
@@ -360,9 +368,6 @@ describe("a Shift with a break, added by an Admin the next day (#169)", () => {
       expect(h.ct.calls).toEqual([]);
     });
   });
-
-  const submitted = (at: number) =>
-    h.ct.submit({ formSubmissionId: "s-1", formId: FORM_ID, submittingUserId: user, submissionTimestamp: at });
 
   it("gets one Reminder when both parts arrive at the same moment", async () => {
     await add("break", ADDED);
@@ -399,24 +404,82 @@ describe("a Shift with a break, added by an Admin the next day (#169)", () => {
 
   it("across two breaks gets one Reminder, when only the last part ended less than 24 hours before", async () => {
     await add("morning", ADDED);
-    await h.webhook(timeActivity({ eventType: "admin_add", userId: user, id: "ta-mid", start: ONE, end: syd(13, 30) }), { at: ADDED });
-    await h.webhook(timeActivity({ eventType: "admin_add", userId: user, id: "ta-last", start: syd(13, 45), end: FIVE }), { at: ADDED });
+    await addSegment("ta-mid", ONE, syd(13, 30));
+    await addSegment("ta-last", syd(13, 45), FIVE);
     await h.webhook(manualBreak({ eventType: "admin_add", userId: user, id: "br-2", start: syd(13, 30), end: syd(13, 45) }), { at: ADDED });
     await add("break", ADDED);
     await h.tick(ADDED + MINUTE);
     await h.tick(ADDED + HOUR);
-    expect(h.ct.dms.map((d) => d.text.match(/Shift: .*/)?.[0])).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:00 pm"]);
+    expect(remindedOf()).toEqual(WHOLE);
   });
 
   it("counts from when its first part was known, when an edit then ends it earlier", async () => {
     await add("break", ADDED);
     await add("morning", ADDED);
     await add("afternoon", nextDay(16, 30));
-    await h.webhook(
-      { ...timeActivity({ eventType: "admin_edit", userId: user, id: "ta-pm", start: ONE, end: syd(16) }), eventTimestamp: nextDay(16, 31) },
-      { at: nextDay(16, 31) },
-    );
+    await addSegment("ta-pm", ONE, syd(16), nextDay(16, 31), "admin_edit");
     await h.tick(nextDay(16, 32));
     expect(h.ct.dms).toHaveLength(1);
+  });
+
+  it.each([
+    ["too late on its own", ADDED],
+    ["not too late on its own", nextDay(12, 30)],
+  ])("gets one Reminder when the afternoon comes over 24 hours after it ended, to a morning %s", async (_, first) => {
+    await add("break", first);
+    await add("morning", first);
+    await add("afternoon", nextDay(17, 1));
+    await h.tick(nextDay(17, 2));
+    await h.tick(nextDay(19));
+    expect(remindedOf()).toEqual(WHOLE);
+  });
+
+  it.each(["ta-pm", "ta-pm2"])("gets one Reminder when its afternoon is deleted, then restored as %s", async (id) => {
+    await add("break", ADDED);
+    await add("morning", ADDED);
+    await add("afternoon", ADDED);
+    await remove("ta-pm", ADDED + MINUTE);
+    await addSegment(id, ONE, FIVE, ADDED + 2 * MINUTE);
+    await h.tick(ADDED + 3 * MINUTE);
+    expect(remindedOf()).toEqual(WHOLE);
+  });
+
+  it("gets one Reminder when its morning was first added too long", async () => {
+    await addSegment("ta-am", START, syd(13, 30));
+    await addSegment("ta-am", START, LUNCH, ADDED + MINUTE, "admin_edit");
+    await add("break", ADDED + MINUTE);
+    await add("afternoon", ADDED + MINUTE);
+    await h.tick(ADDED + 2 * MINUTE);
+    expect(remindedOf()).toEqual(WHOLE);
+  });
+
+  it.each([
+    ["morning", "break"],
+    ["break", "morning"],
+  ] as const)("ending in a break under 24 hours before gets one Reminder: %s, then %s", async (...order) => {
+    for (const what of order) await add(what, nextDay(12, 30));
+    await h.tick(nextDay(13, 31));
+    expect(h.ct.dms).toHaveLength(1);
+  });
+
+  it("takes a submission of a form switched to between its parts", async () => {
+    await h.tick(ADDED - MINUTE);
+    await add("break", ADDED);
+    await add("morning", ADDED);
+    h.ct.addForm(9002, "New Checklist");
+    h.configure({ COMPLIANCE_FORM_ID: "9002" });
+    await h.tick(ADDED + MINUTE);
+    h.ct.submit({ formSubmissionId: "s-new", formId: 9002, submittingUserId: user, submissionTimestamp: ONE + HOUR });
+    await add("afternoon", ADDED + 2 * MINUTE);
+    await h.tick(ADDED + 3 * MINUTE);
+    expect(h.ct.dms).toEqual([]);
+  });
+
+  it("first known over 90 days after it started stays unchecked, with or without an end", async () => {
+    const late = START + 91 * 24 * HOUR;
+    await h.webhook({ ...timeActivity({ eventType: "admin_add", userId: user, id: "ta-am", start: START }), eventTimestamp: late }, { at: late });
+    await addSegment("ta-am", START, late, late + MINUTE, "admin_edit");
+    await h.tick(late + HOUR);
+    expect(h.ct.calls).toEqual([]);
   });
 });

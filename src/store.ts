@@ -10,7 +10,7 @@ import type { AlertCondition, GoneSetting, SendKind } from "./messages/failureAl
  * open: no end yet, or on a manual break. grace: waiting for the Grace Period to end. submitted: a
  * submission was found in time. reminded: the Reminder went out; the
  * escalation point is due. escalated: the Escalation went out. too_late: first
- * known more than 24 hours after it ended, so never checked.
+ * known more than 24 hours after it ended, so not checked unless a later end arrives (#169).
  */
 export type ShiftStatus = "open" | "grace" | "submitted" | "reminded" | "escalated" | "too_late";
 
@@ -67,8 +67,11 @@ export interface RecordDelete {
 /** How long a cron run holds the Shifts it took. Longer than any one run. */
 const LEASE_SECONDS = 5 * 60;
 
-/** The statuses of a Shift not yet checked: its times still follow its segments and breaks. */
+/** The statuses of a Shift not yet checked. */
 const UNCHECKED = "'open', 'grace'";
+
+/** The statuses of a Shift no check was made for: its times, and whether it's too late, still follow its segments and breaks (#169). */
+const RETIMED = `${UNCHECKED}, 'too_late'`;
 
 /**
  * An upsert's guard: the write is no older than the last delivery applied to
@@ -99,12 +102,11 @@ const MOSTLY_WITHIN = (start: string, end: string, row: string) =>
   `(${OVERLAP(start, end, row)} > 0 AND ${OVERLAP(start, end, row)} * 2 >= ${end} - ${start})`;
 
 /**
- * Whether a Shift can be folded into another: it's not yet checked, or was too
- * late to be (#169), and no Reminder is claimed, so none may have gone out.
- * `id` is an SQL value.
+ * Whether a Shift can be folded into another: no check was made for it, and no
+ * Reminder is claimed, so none may have gone out. `id` is an SQL value.
  */
 const FOLDABLE = (id: string) =>
-  `(EXISTS (SELECT 1 FROM shifts u WHERE u.id = ${id} AND u.status IN (${UNCHECKED}, 'too_late') AND u.credited_submission_id IS NULL AND u.deleted_at IS NULL)
+  `(EXISTS (SELECT 1 FROM shifts u WHERE u.id = ${id} AND u.status IN (${RETIMED}) AND u.credited_submission_id IS NULL AND u.deleted_at IS NULL)
     AND NOT EXISTS (SELECT 1 FROM send_claims WHERE claim_key = 'reminder:' || ${id}))`;
 
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
@@ -319,10 +321,11 @@ export class WorkList {
    * - A Shift not yet checked (`open` or `grace`) takes its times from its
    *   segments and breaks, and once it has an end, its Grace Period is timed
    *   from that end. An edit before the check moves the Grace Period with it.
-   * - A Shift already checked (`submitted`, `reminded`, `escalated`, `too_late`) keeps its
+   * - A Shift already checked (`submitted`, `reminded`, `escalated`) keeps its
    *   status and schedule: an edit never starts a second check.
    * - A Shift first known more than 24 hours after its recorded end is
-   *   `too_late` and never checked (a fixed rule, not a setting). So is one
+   *   `too_late` and not checked (a fixed rule, not a setting), unless a later
+   *   end arrives that it was known in time for (#169). So is one
    *   first known more than 90 days after it started, with or without an end:
    *   it's most likely a Shift the cleanup has removed (#145), and left open it
    *   would take the user's next submission.
@@ -352,7 +355,7 @@ export class WorkList {
       this.db
         .prepare(
           `INSERT INTO shifts (id, user_id, time_clock_id, start_at, start_tz, scheduler_shift_id, form_ids, status, created_at)
-           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE ${NOT_DELETED_SINCE("?10", "?11")}
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8 WHERE ${NOT_DELETED_SINCE("?9", "?10")}
            ON CONFLICT (id) DO NOTHING`,
         )
         .bind(
@@ -363,7 +366,6 @@ export class WorkList {
           a.start.timezone,
           a.schedulerShiftId ?? null,
           JSON.stringify(opts.formIds),
-          opts.now - a.start.timestamp > RETENTION_SECONDS ? "too_late" : "open",
           opts.now,
           a.id,
           eventAt,
@@ -508,10 +510,8 @@ export class WorkList {
    * segment starting exactly where a break ends belongs to the Shift with a
    * segment ending exactly where that break starts. Deliveries can arrive in
    * any order, so this runs after every write. Only a {@link FOLDABLE} Shift is
-   * folded: it has had no sends, so nothing hangs off its row. If both are, the
-   * later is, unless the earlier was too late to check: the Shift ends with the
-   * later, so that one decides whether it's checked (#169). A later one that
-   * was too late stays apart (ADR-0001).
+   * folded, the later if both are: it has had no sends, so nothing hangs off
+   * its row.
    */
   async #joinAcrossBreaks(userId: number, graceSeconds: number): Promise<void> {
     for (let i = 0; i < MAX_JOINS; i++) {
@@ -520,14 +520,13 @@ export class WorkList {
           `SELECT IIF(fold_later, earlier, later) AS keep, IIF(fold_later, later, earlier) AS fold
            FROM (
              SELECT earlier.id AS earlier, later.id AS later, b.start_at AS break_at,
-                    ${FOLDABLE("earlier.id")} AS fold_earlier,
-                    ${FOLDABLE("later.id")} AND NOT (earlier.status = 'too_late' AND ${FOLDABLE("earlier.id")}) AS fold_later
+                    ${FOLDABLE("later.id")} AS fold_later, ${FOLDABLE("earlier.id")} AS fold_earlier
              FROM manual_breaks b
              JOIN shift_segments before ON before.end_at = b.start_at
              JOIN shifts earlier ON earlier.id = before.shift_id AND earlier.user_id = b.user_id AND earlier.deleted_at IS NULL
              JOIN shift_segments after ON after.start_at = b.end_at
              JOIN shifts later ON later.id = after.shift_id AND later.user_id = b.user_id AND later.deleted_at IS NULL
-             WHERE b.user_id = ? AND later.id != earlier.id AND later.status != 'too_late'
+             WHERE b.user_id = ? AND later.id != earlier.id
            )
            WHERE fold_later OR fold_earlier
            ORDER BY break_at LIMIT 1`,
@@ -561,7 +560,7 @@ export class WorkList {
   }
 
   /**
-   * A Shift not yet checked takes its times from its segments and breaks
+   * A Shift no check was made for takes its times from its segments and breaks
    * (ADR-0001): it starts at its first clock-in, and it ends
    *  - never while a segment is open, or while a break it ran into is open;
    *  - at the end of a break its last segment ran into, when nothing resumed;
@@ -575,12 +574,14 @@ export class WorkList {
    */
   #refreshTimes(shiftId: string, graceSeconds: number): D1PreparedStatement[] {
     const grace = `CASE WHEN shifts.status = 'grace' THEN shifts.grace_ends_at - shifts.end_at ELSE ?2 END`;
+    // With no end, only the 90-day rule can make it too late.
+    const tooLate = `(shifts.created_at - shifts.start_at > ?4 OR COALESCE(shifts.created_at - r.end_at > ?3, 0))`;
     return [
       this.db
         .prepare(
           `UPDATE shifts SET start_at = s.start_at
            FROM (SELECT MIN(start_at) AS start_at FROM shift_segments WHERE shift_id = ?1) AS s
-           WHERE shifts.id = ?1 AND shifts.status IN (${UNCHECKED}) AND s.start_at IS NOT NULL`,
+           WHERE shifts.id = ?1 AND shifts.status IN (${RETIMED}) AND s.start_at IS NOT NULL`,
         )
         .bind(shiftId),
       this.db
@@ -589,10 +590,10 @@ export class WorkList {
              end_at = r.end_at,
              grace_ends_at = r.end_at + ${grace},
              due_at = CASE
+               WHEN ${tooLate} THEN NULL
                WHEN r.end_at IS NULL THEN ${SCHEDULE_CHECK_DUE}
-               WHEN shifts.created_at - r.end_at > ?3 THEN NULL
                ELSE r.end_at + ${grace} END,
-             status = CASE WHEN r.end_at IS NULL THEN 'open' WHEN shifts.created_at - r.end_at > ?3 THEN 'too_late' ELSE 'grace' END,
+             status = CASE WHEN ${tooLate} THEN 'too_late' WHEN r.end_at IS NULL THEN 'open' ELSE 'grace' END,
              ended_by_schedule = 0
            FROM (
              SELECT CASE
@@ -603,12 +604,12 @@ export class WorkList {
              LEFT JOIN manual_breaks b
                ON b.start_at = seg.last_end AND b.user_id = (SELECT user_id FROM shifts WHERE id = ?1)
            ) AS r
-           WHERE shifts.id = ?1 AND shifts.status IN (${UNCHECKED})
+           WHERE shifts.id = ?1 AND shifts.status IN (${RETIMED})
              AND EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ?1)
              -- Treated as ended at its planned end (#24): still open, it stays so ended.
              AND NOT (r.end_at IS NULL AND shifts.ended_by_schedule = 1)`,
         )
-        .bind(shiftId, graceSeconds, BACKFILL_CUTOFF_SECONDS),
+        .bind(shiftId, graceSeconds, BACKFILL_CUTOFF_SECONDS, RETENTION_SECONDS),
     ];
   }
 
@@ -1332,7 +1333,7 @@ export class WorkList {
             this.db
               .prepare(
                 `UPDATE shifts SET form_ids = json_insert(form_ids, '$[#]', ?1)
-                 WHERE status IN (${NEEDS_FORM}) AND credited_submission_id IS NULL
+                 WHERE status IN (${NEEDS_FORM}, 'too_late') AND credited_submission_id IS NULL
                    AND NOT EXISTS (SELECT 1 FROM json_each(shifts.form_ids) WHERE value = ?1)`,
               )
               .bind(formId),
