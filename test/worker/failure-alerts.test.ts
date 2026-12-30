@@ -251,6 +251,8 @@ describe("a Failure Alert post that times out", () => {
 
 describe("the 24-hour hold", () => {
   it("holds back a second alert for the same condition within 24 hours; its sends still reach the next all clear", async () => {
+    // With an Admin, so no Escalation goes to nobody, which has its own alert (#152).
+    setUp({}, [ADMIN]);
     // First outage: Jordan's Reminder. Alert, then all clear when Avery's goes out.
     await clockOut(501);
     h.ct.failAll("POST", DMS, 503);
@@ -276,6 +278,8 @@ describe("the 24-hour hold", () => {
     await h.tick(DUE + 201 * MINUTE);
     expect(posts()).toHaveLength(3);
     expect(posts()[2]).toContain("Not delivered:\n- Reminder: Casey Ory, Tue 6 Oct\n\n");
+
+    await h.tick(DUE + 8 * HOUR); // everyone's Escalation goes out
 
     // More than 24 hours after the first alert: a new outage alerts again.
     const later = 64 * MINUTE + DAY;

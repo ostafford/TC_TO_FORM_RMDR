@@ -146,7 +146,8 @@ export type { SendKind };
  * A send given up on (#33): it kept failing for about an hour (`failed`), or
  * its claim was stuck (`unconfirmed`: its run died mid-send or it got no
  * answer, so it may have gone out), or it was more than an hour overdue when
- * a block lifted (`skipped`, #34).
+ * a block lifted (`skipped`, #34), or it was an Escalation with no recipients
+ * (`skipped` too, #152).
  */
 export interface Undelivered {
   /** `<kind>:<shiftId>`: one per send and Shift. */
@@ -159,7 +160,7 @@ export interface Undelivered {
   shiftStart: number;
   shiftTz: string;
   outcome: "failed" | "unconfirmed" | "skipped";
-  /** The condition whose all clear lists it: `messages`, or the block it was skipped after. */
+  /** The condition whose all clear lists it: `messages`, `recipients`, or the block it was skipped after. */
   alert: AlertCondition;
   /** The last failure's HTTP status; `null` for a timeout, a stuck claim or a skip. */
   status: number | null;
@@ -186,8 +187,9 @@ export type { AlertCondition };
 /**
  * Small values the Worker keeps (worker_state): the sweep's (#32), when its
  * reads started failing and the last failure's status (#33), the daily
- * allowance left (#34), the Compliance Form last seen (#30), and when the
- * cleanup is next due (#145).
+ * allowance left (#34), the Compliance Form last seen (#30), when the
+ * cleanup is next due (#145), and when an Escalation last had a recipient
+ * (#152).
  */
 export type StateKey =
   | "clocks_listed_at"
@@ -196,7 +198,8 @@ export type StateKey =
   | "read_failing_status"
   | "day_remaining"
   | "compliance_form_id"
-  | "cleanup_due_at";
+  | "cleanup_due_at"
+  | "escalation_had_recipient_at";
 
 /** What the lost-webhook alert reads (#34). */
 export interface WebhookHealth {
@@ -775,6 +778,18 @@ export class WorkList {
     return r.state === "claimed" && r.claimed_at <= now - STUCK_CLAIM_SECONDS ? "stuck" : r.state;
   }
 
+  /**
+   * Whether anyone has been sent this Shift's Escalation: `unconfirmed` when
+   * the only sends got no answer, so it may have gone out; `null` for no one.
+   */
+  async escalationSent(shiftId: string): Promise<"sent" | "unconfirmed" | null> {
+    const r = await this.db
+      .prepare("SELECT MAX(state = 'done') AS sent FROM send_claims WHERE shift_id = ? AND claim_key LIKE 'escalation:%'")
+      .bind(shiftId)
+      .first<{ sent: number | null }>();
+    return r?.sent == null ? null : r.sent === 1 ? "sent" : "unconfirmed";
+  }
+
   /** A send failed: drop its claim so a later run can try again. */
   async releaseSend(claimKey: string): Promise<void> {
     await this.db.prepare("DELETE FROM send_claims WHERE claim_key = ? AND state = 'claimed'").bind(claimKey).run();
@@ -844,8 +859,8 @@ export class WorkList {
   }
 
   /**
-   * Every Escalation went out, or the ones still owed were given up on (#33,
-   * recorded with them): nothing more is due for this Shift itself. Its open
+   * Every Escalation went out, or the ones still owed were given up on (#33),
+   * or there was nobody to send it to (#152), recorded with it: nothing more is due for this Shift itself. Its open
    * Reminder Task is re-checked hourly from now on.
    */
   async markEscalated(shiftId: string, now: number, undelivered: Undelivered | null = null): Promise<void> {

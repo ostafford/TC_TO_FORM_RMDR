@@ -6,6 +6,9 @@
  *    its claim was stuck) and nothing has gone out since. The alert lists who
  *    wasn't reached; the all clear follows once a send goes out again, and
  *    lists them once more to follow up by hand.
+ *  - recipients: an Escalation had nobody to go to, and none since has had a
+ *    recipient (#152). The alert and the all clear both list the Missed Forms
+ *    that weren't escalated.
  *  - sweep: the polling sweep's reads have failed for about an hour (#32).
  *  - key, form, publisher, board: a block is in force (./blocks.ts). The all
  *    clear, once it lifts, lists the sends skipped as more than an hour late.
@@ -31,6 +34,7 @@ import {
   clockOutsNotArriving,
   failureCause,
   messagesNotSending,
+  noOneToEscalateTo,
   paused,
   settingGone,
 } from "../messages/failureAlert.js";
@@ -80,6 +84,7 @@ export async function runFailureAlerts(deps: DueStepDeps): Promise<AlertResult> 
   }
 
   await messages(deps, result);
+  await recipients(deps, result);
   await evaluate("sweep", await sweep(deps), deps, result);
   await evaluate("webhook", await webhook(deps), deps, result);
   await evaluate("allowance", await allowance(deps), deps, result);
@@ -144,6 +149,20 @@ async function messages(deps: DueStepDeps, result: AlertResult): Promise<void> {
   const standing = { alert: messagesNotSending(input) };
   // Held back: no alert, but the all clear will list these.
   await evaluate("messages", standing, deps, result, { quietWhenHeld: true });
+}
+
+/**
+ * An Escalation had nobody to go to, and none since has had a recipient:
+ * alert, listing them. One of each in the same run still alerts.
+ */
+async function recipients(deps: DueStepDeps, result: AlertResult): Promise<void> {
+  const sends = await deps.store.openUndelivered("recipients");
+  const latest = sends.at(-1);
+  if (!latest) return evaluate("recipients", "recovered", deps, result);
+  const hadRecipientAt = await deps.store.state("escalation_had_recipient_at");
+  const recovered = hadRecipientAt !== null && hadRecipientAt > latest.givenUpAt;
+  // Held back: no alert, but the all clear will list these.
+  await evaluate("recipients", recovered ? "recovered" : { alert: noOneToEscalateTo({ sends }) }, deps, result, { quietWhenHeld: true });
 }
 
 async function sweep(deps: DueStepDeps): Promise<Standing> {
