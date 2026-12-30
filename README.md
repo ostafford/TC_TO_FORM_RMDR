@@ -95,8 +95,14 @@ the [runbook](docs/RUNBOOK.md).
 ```sh
 npm run typecheck
 npm test                  # unit tests and Worker tests against a fake Connecteam
+npm run sandbox           # the whole app on made-up data: Mia misses her form and gets a Reminder
 npm run test:integration  # live API tests; they skip themselves without .dev.vars
 ```
+
+The sandbox ([`sandbox/`](sandbox/)) needs no keys. It ignores the repo's own
+`.dev.vars`, stops if a setting that isn't its own would reach the app, and
+blocks every call out. `sandbox/shared/` holds nothing about this app, so other
+repos can copy it.
 
 ## Stack
 

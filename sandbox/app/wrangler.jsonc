@@ -1,0 +1,18 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // For `npm run sandbox` only, never a deploy. It holds no settings: they're
+  // in ./settings.ts, and anything set here or in a .dev.vars beside it stops
+  // the sandbox.
+  "name": "clock-out-form-reminder-sandbox",
+  "main": "worker.ts",
+  // The same as the real wrangler.jsonc. A test compares them.
+  "compatibility_date": "2026-08-15",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "clock-out-form-reminder-sandbox",
+      "database_id": "sandbox-only",
+      "migrations_dir": "../../migrations"
+    }
+  ]
+}

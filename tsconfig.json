@@ -15,6 +15,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["scripts", "src/http", "src/connecteam", "src/messages", "src/escalation", "src/crediting/choose.ts", "src/webhook/formSubmission.ts", "test", "vitest.config.ts"],
-  "exclude": ["test/worker"]
+  "include": ["scripts", "sandbox", "src/http", "src/connecteam", "src/messages", "src/escalation", "src/crediting/choose.ts", "src/webhook/formSubmission.ts", "test", "vitest.config.ts"],
+  "exclude": ["test/worker", "sandbox/app/worker.ts"]
 }
