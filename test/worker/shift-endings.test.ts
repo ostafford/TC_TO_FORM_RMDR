@@ -698,14 +698,16 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       expect(remindedOf()).toEqual([DAY, EVENING]);
     });
 
-    it("gets its own Reminder when the old one, with its form sent, is deleted during its break (#198)", async () => {
+    it.each(["during its break", "just after its break, before the next part arrives"])("gets its own Reminder when the old one, with its form sent, is deleted %s (#198)", async (when) => {
+      const endBreak = () => h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...supper }));
       await h.webhook(event("clock_out"));
       await firstPart();
       await h.webhook(manualBreak({ eventType: "clock_in", userId: JORDAN.userId, id: "br-1", start: supper.start }));
       await h.webhook(formSubmission(submitted(END + 10 * MINUTE)));
       await h.tick(END + GRACE);
+      if (when !== "during its break") await endBreak();
       await remove("ta-1", END + GRACE + MINUTE);
-      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...supper }));
+      if (when === "during its break") await endBreak();
       await secondPart();
       await h.tick(end + GRACE);
       expect(remindedOf()).toEqual([EVENING]);
@@ -1287,44 +1289,74 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
 
     describe("with a manual break at its end (#198)", () => {
       const schedulerShiftId = "6a4765acf53a91b0ea084fb4:74692f68-51e8-4e4e-a8c8-cd4ac8918446";
-      const br = (eventType: string, start: number, end?: number) =>
+      const breakEvent = (eventType: string, start: number, end?: number) =>
         h.webhook(manualBreak({ eventType, userId: JORDAN.userId, id: "br-1", start, ...(end !== undefined ? { end } : {}) }));
 
       /** Credit a form to ta-1, and remind ta-2 at its planned end, while it's on a break. */
-      async function remindedOnBreak() {
-        h.ct.addScheduler(10).addScheduledShift({ schedulerId: 10, id: schedulerShiftId, ...later, userId: JORDAN.userId });
+      async function remindedOnBreak(times: { start: number; end: number }, plannedEnd: number) {
+        h.ct.addScheduler(10).addScheduledShift({ schedulerId: 10, id: schedulerShiftId, start: times.start, end: plannedEnd, userId: JORDAN.userId });
         await h.webhook(event("clock_out"));
-        await h.webhook(event("clock_out", { id: "ta-2", ...later, schedulerShiftId }));
-        await br("clock_in", later.end);
+        await h.webhook(event("clock_out", { id: "ta-2", ...times, schedulerShiftId }));
+        await breakEvent("clock_in", times.end);
         await h.webhook(formSubmission(submitted(END + 20 * MINUTE)));
-        await h.tick(later.end + MINUTE);
-        await h.tick(later.end + MINUTE + GRACE);
+        await h.tick(END + GRACE);
+        await h.tick(plannedEnd + MINUTE);
+        await h.tick(plannedEnd + MINUTE + GRACE);
         expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
       }
 
-      it("doesn't take the form when reminded on that break, still open", async () => {
-        await remindedOnBreak();
-        await remove("ta-1", DELETED);
-        await h.tick(NEXT_MORNING);
-        expect(escalations()).toHaveLength(1);
-      });
-
-      it("takes the form when reminded on that break, ended since", async () => {
-        await remindedOnBreak();
-        await br("clock_out", later.end, later.end + 40 * MINUTE);
+      it("takes the form when reminded on that break, still open", async () => {
+        await remindedOnBreak(later, later.end + 5 * MINUTE);
         await remove("ta-1", DELETED);
         await h.tick(NEXT_MORNING);
         expect(escalations()).toEqual([]);
       });
 
-      it("takes the form of an old one on the same break", async () => {
+      it("takes the form when reminded on that break, ended since", async () => {
+        await remindedOnBreak(later, later.end + 5 * MINUTE);
+        await breakEvent("clock_out", later.end, later.end + 40 * MINUTE);
+        await remove("ta-1", DELETED);
+        await h.tick(NEXT_MORNING);
+        expect(escalations()).toEqual([]);
+      });
+
+      it("a different Shift reminded on that break, still open, doesn't take the form", async () => {
+        await remindedOnBreak({ start: END - 5 * MINUTE, end: END + 3 * MINUTE }, END + 2 * HOUR);
+        await remove("ta-1", END + 3 * HOUR);
+        await h.tick(NEXT_MORNING);
+        expect(escalations()).toHaveLength(1);
+      });
+
+      it("takes the form of a part never clocked out of, though on a later break", async () => {
+        const lunch = { start: START + 3 * HOUR, end: START + 3.5 * HOUR };
+        const tea = { start: START + 6 * HOUR, end: START + 6.5 * HOUR };
+        await h.webhook(event("clock_out", { id: "ta-am", end: lunch.start }));
+        await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-lunch", ...lunch }));
+        await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-open", start: lunch.end }));
+        await h.webhook(formSubmission(submitted(START + 4 * HOUR)));
+        await add("ta-pm", { start: lunch.end + 5 * MINUTE, end: tea.start }, tea.start + MINUTE);
+        await breakEvent("clock_in", tea.start);
+        await remove("ta-open", tea.start + 5 * MINUTE);
+        await breakEvent("clock_out", tea.start, tea.end);
+        await h.webhook(event("clock_out", { id: "ta-pm-2", start: tea.end, end: END }));
+        await h.tick(END + GRACE);
+        await h.tick(NEXT_MORNING);
+        expect(h.ct.dms).toEqual([]);
+      });
+
+      it.each([
+        ["", 0],
+        [", its start corrected since", 5 * MINUTE],
+      ])("takes the form of an old one on the same break%s", async (_, earlierBy) => {
         const lunch = { start: START + 3 * HOUR, end: START + 3.5 * HOUR };
         await h.webhook(event("clock_out", { end: lunch.start }));
-        await br("clock_in", lunch.start);
-        await add("ta-2", { start: later.start, end: lunch.start }, lunch.start + 5 * MINUTE);
+        await breakEvent("clock_in", lunch.start);
+        const start = lunch.start - earlierBy;
+        await h.webhook({ ...manualBreak({ eventType: "admin_edit", userId: JORDAN.userId, id: "br-1", start }), eventTimestamp: lunch.start + 4 * MINUTE });
+        await add("ta-2", { start: later.start, end: start }, lunch.start + 5 * MINUTE);
         await h.webhook(formSubmission(submitted(lunch.start + 6 * MINUTE)));
         await remove("ta-1", lunch.start + 7 * MINUTE);
-        await br("clock_out", lunch.start, lunch.end);
+        await breakEvent("clock_out", start, lunch.end);
         await h.webhook(event("clock_out", { id: "ta-3", start: lunch.end, end: END }));
         await h.tick(END + GRACE);
         await h.tick(NEXT_MORNING);
