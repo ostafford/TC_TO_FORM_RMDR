@@ -1,6 +1,6 @@
 /** `npm run sandbox:upgrade` as a person runs it (#181), in a copy of the repo. It fetches the live commit from GitHub. */
 import { describe, expect, it } from "vitest";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { migrate, migrateAndCompare, readMigrations } from "../sandbox/app/database.js";
@@ -66,6 +66,36 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     expect(output).toContain("At 10:00 PM, the new migrations damaged what the live app had saved:\nshift_segments: 1 of its 8 records was lost or changed (8 before, 7 after).");
     expect(output).toMatch(/\nshifts +8 records before, 8 after\n/);
     expect(output).not.toContain("carries on");
+  });
+
+  // Together, as each plays a whole night.
+  it("passes a message changed on purpose before it's live, and still fails one nobody meant to change", async () => {
+    /** Other words in both messages Leo brings, and the Reminder 5 minutes later, in the app and the story alike. */
+    const onPurpose = (copy: string) => {
+      const [escalation, reminder, env, story, company] = ["src/messages/escalation.ts", "src/messages/reminder.ts", "src/env.ts", "sandbox/app/story.ts", "sandbox/app/company.ts"].map((f) => join(copy, f)) as [string, string, string, string, string];
+      for (const file of [escalation, story]) replaceIn(file, "MISSING COMPLIANCE FORM\\n", "FORM NOT SENT\\n");
+      for (const file of [reminder, story]) replaceIn(file, "We haven't received your form for this shift yet.", "Your form for this shift is missing.");
+      replaceIn(env, 'whole("GRACE_PERIOD_MINUTES")', 'whole("GRACE_PERIOD_MINUTES") + 5');
+      writeFileSync(company, readFileSync(company, "utf8").replace(/at: "(1|5):30 PM", message/g, 'at: "$1:35 PM", message'));
+    };
+    const [passes, fails] = await Promise.all([
+      runInCopy("sandbox:upgrade", onPurpose),
+      runInCopy("sandbox:upgrade", (copy) => {
+        onPurpose(copy);
+        replaceIn(join(copy, "src/messages/escalation.ts"), "MISSING COMPLIANCE FORMS (", "FORMS NOT SENT (");
+      }),
+    ]);
+
+    expect(passes.status, passes.output).toBe(0);
+    // The live app plays the day, so none of it shows. What it does say changes at each go-live.
+    expect(passes.output).toMatch(/PM +Leo gets the Reminder:\n/);
+    expect(passes.output).toMatch(/PM +Priya and Olive get the Escalation about Leo:\n/);
+    expect(passes.output).not.toMatch(/FORM NOT SENT|Your form for this shift is missing|[15]:35 PM/);
+    expect(passes.output).toMatch(/7:00 AM +Priya and Olive get the Escalation Summary naming Mia, Ella, Finn, Hugo:\n/);
+
+    expect(fails.status).not.toBe(0);
+    expect(fails.output).toMatch(/10:05 PM +The new app takes over\n/);
+    expect(fails.output).toContain("Priya: the message at 7:00 AM isn't the Escalation Summary naming Mia, Ella, Finn, Hugo.\n| FORMS NOT SENT (4)\n");
   });
 });
 
