@@ -141,6 +141,17 @@ const SHIFT_ENDING_AT = (userId: string, at: string) =>
   `(SELECT ending.shift_id FROM shift_segments ending JOIN shifts owner ON owner.id = ending.shift_id
     WHERE owner.user_id = ${userId} AND ending.end_at = ${at} LIMIT 1)`;
 
+/**
+ * Whether a Shift, `worked`, replaces a segment never clocked out of (#196,
+ * ADR-0001). With no end to compare, it goes by its clock-in, `open.start_at`,
+ * and by when the form was sent, `sentAt`: the segment lasted at least until
+ * then. `shiftStart` is the first clock-in of the segment's Shift.
+ */
+const REPLACES_OPEN = (worked: string, open: string, shiftStart: string, sentAt: string) =>
+  `(${open}.end_at IS NULL AND ${open}.start_at <= ${sentAt} AND ${worked}.start_at <= ${sentAt} AND ${worked}.end_at > ${open}.start_at
+    AND ${worked}.start_at - ${open}.start_at <= ${worked}.end_at - ${worked}.start_at
+    AND ${shiftStart} - ${worked}.start_at <= ${worked}.end_at - ${shiftStart})`;
+
 /** How many times a Shift Segment's Shift, or its replacement, is looked up again: each means another delivery changed it meanwhile (#173, #190, #195). */
 const MAX_LOOKUPS = 10;
 
@@ -665,19 +676,23 @@ export class WorkList {
 
   /**
    * A Shift's last segment is about to be deleted: a form credited to it counts
-   * for its replacement instead, if that still needs one (#187). Which Shift
-   * that is, is in ADR-0001. Part of the delete's own batch, so no edit or
+   * for its replacement instead, if that still needs one (#187). So it does when
+   * the segment was never clocked out of, whatever parts are left (#196). Which
+   * Shift that is, is in ADR-0001. Part of the delete's own batch, so no edit or
    * credit can land in between.
    */
   #moveCredit(shiftId: string, d: RecordDelete, now: number): D1PreparedStatement[] {
     const moving = `user_id = (SELECT user_id FROM shifts WHERE id = ?1) AND credited_submission_id LIKE '${MOVING}%'`;
+    // One treated as ending at its planned end has an end to compare (#24).
+    const replacesOpen = `(old.end_at IS NULL AND ${REPLACES_OPEN("worked", "gone", "covered.start_at", "old.credited_sent_at")})`;
     return [
       this.db
         .prepare(
-          `UPDATE shifts SET ${SUBMITTED}, credited_submission_id = '${MOVING}' || f.submission, credited_at = f.credited_at
+          `UPDATE shifts SET ${SUBMITTED}, credited_submission_id = '${MOVING}' || f.submission, credited_at = f.credited_at, credited_sent_at = f.credited_sent_at
            FROM (
-             SELECT other.id, old.credited_submission_id AS submission, old.credited_at
+             SELECT other.id, old.credited_submission_id AS submission, old.credited_at, old.credited_sent_at
              FROM shifts old
+             JOIN shift_segments gone ON gone.shift_id = old.id AND gone.time_activity_id = ?2
              JOIN (SELECT MIN(start_at) AS start_at, MAX(end_at) AS end_at FROM (
                      SELECT ss.start_at, COALESCE(ss.end_at, s.end_at) AS end_at
                      FROM shift_segments ss JOIN shifts s ON s.id = ss.shift_id WHERE ss.shift_id = ?1
@@ -691,9 +706,11 @@ export class WorkList {
                    GROUP BY ss.shift_id HAVING COUNT(*) = COUNT(ss.end_at)) worked ON worked.shift_id = other.id
              WHERE old.id = ?1 AND old.credited_submission_id IS NOT NULL
                AND EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ?2 AND ${NOT_EDITED_SINCE("?3")})
-               AND NOT EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ?1 AND time_activity_id != ?2)
-               AND ${MOSTLY_WITHIN("worked.start_at", "worked.end_at", "covered")}
-             ORDER BY ${OVERLAP("worked.start_at", "worked.end_at", "covered")} DESC LIMIT 1
+               AND (${replacesOpen}
+                 OR (NOT EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ?1 AND time_activity_id != ?2)
+                   AND ${MOSTLY_WITHIN("worked.start_at", "worked.end_at", "covered")}))
+             ORDER BY IIF(${replacesOpen}, ABS(worked.start_at - gone.start_at), NULL) NULLS LAST,
+               ${OVERLAP("worked.start_at", "worked.end_at", "covered")} DESC LIMIT 1
            ) AS f
            WHERE shifts.id = f.id`,
         )
@@ -1011,15 +1028,16 @@ export class WorkList {
    * Shift no longer needs a form or the submission already counts for another.
    * Its Reminder Task, if any, is due `now` to be closed.
    */
-  async credit(shiftId: string, formSubmissionId: string, now: number): Promise<boolean> {
+  async credit(shiftId: string, submission: { formSubmissionId: string; submissionTimestamp: number }, now: number): Promise<boolean> {
+    const { formSubmissionId, submissionTimestamp } = submission;
     const [r] = await this.db.batch([
       this.db
         .prepare(
-          `UPDATE shifts SET ${SUBMITTED}, credited_submission_id = ?1, credited_at = ?3
+          `UPDATE shifts SET ${SUBMITTED}, credited_submission_id = ?1, credited_at = ?3, credited_sent_at = ?4
            WHERE id = ?2 AND status IN (${NEEDS_FORM}) AND deleted_at IS NULL AND credited_submission_id IS NULL
              AND NOT EXISTS (SELECT 1 FROM shifts WHERE credited_submission_id = ?1)`,
         )
-        .bind(formSubmissionId, shiftId, now),
+        .bind(formSubmissionId, shiftId, now, submissionTimestamp),
       this.db
         .prepare(
           `UPDATE reminder_tasks SET due_at = ?1

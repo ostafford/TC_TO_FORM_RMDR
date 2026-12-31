@@ -875,6 +875,166 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
     });
   });
 
+  describe("never clocked out of, with its form already sent (#196)", () => {
+    const ADMIN = { userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" as const };
+    // 9:05 am to 5:00 pm.
+    const right = { start: START + 5 * MINUTE, end: END - 2 * MINUTE };
+    const SENT = END - 7 * MINUTE;
+    const ADDED = END + 8 * MINUTE;
+    const NEXT_MORNING = END + 16 * HOUR;
+    const open = (id: string, start: number) => h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id, start }));
+    const send = (sentAt: number, at = sentAt) => h.webhook(formSubmission(submitted(sentAt)), { at });
+    /** Who was messaged about which Shift, by the next morning. */
+    async function messaged() {
+      await h.tick(NEXT_MORNING);
+      return h.ct.dms.map((d) => [d.userId === ADMIN.userId ? "Escalation" : "Reminder", d.text.match(/Shift: .*/)?.[0]]);
+    }
+
+    beforeEach(() => {
+      h.ct.addUser(ADMIN);
+    });
+
+    it.each([
+      ["at the end of it", SENT],
+      ["at the start of it", START + 10 * MINUTE],
+      ["after it", END + 5 * MINUTE],
+    ])("counts a form sent %s: no Reminder, no Escalation", async (_, sentAt) => {
+      await open("ta-1", START);
+      await send(sentAt);
+      await add("ta-2", right, ADDED);
+      await remove("ta-1", ADDED + MINUTE);
+      await h.tick(right.end + GRACE + MINUTE);
+      expect(await messaged()).toEqual([]);
+    });
+
+    it("counts it when the delete arrives after the new one's Reminder: no Escalation, and its Reminder Task closes", async () => {
+      h = harness({ REMINDER_TASK_ENABLED: "true", TASK_BOARD_ID: "board-7" });
+      h.ct.addUser(JORDAN).addUser(ADMIN).addForm(FORM_ID, "Daily Safety Checklist");
+      await open("ta-1", START);
+      await send(SENT);
+      await add("ta-2", right, ADDED);
+      await h.tick(right.end + GRACE);
+      expect(h.ct.dms).toHaveLength(1);
+      expect([...h.ct.tasks.values()].map((t) => t.status)).not.toContain("completed");
+      await remove("ta-1", END + HOUR);
+      await h.tick(END + HOUR + MINUTE);
+      expect([...h.ct.tasks.values()].map((t) => t.status)).toEqual(["completed"]);
+      expect(await messaged()).toEqual([["Reminder", "Shift: Tue 6 Oct, 9:05 am – 5:00 pm"]]);
+    });
+
+    describe("when the open one is the part after a break", () => {
+      const lunch = { start: START + 3 * HOUR, end: START + 3.5 * HOUR };
+      const afternoon = { start: lunch.end + 5 * MINUTE, end: right.end };
+
+      beforeEach(async () => {
+        await h.webhook(event("clock_out", { id: "ta-am", start: START, end: lunch.start }));
+        await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...lunch }));
+        await open("ta-pm", lunch.end);
+        await send(SENT);
+      });
+
+      it("counts it before the new part's check", async () => {
+        await add("ta-2", afternoon, ADDED);
+        await remove("ta-pm", ADDED + MINUTE);
+        await h.tick(right.end + GRACE + MINUTE);
+        expect(await messaged()).toEqual([]);
+      });
+
+      it("counts it after the new part's Reminder: no Escalation", async () => {
+        await add("ta-2", afternoon, ADDED);
+        await h.tick(right.end + GRACE);
+        await remove("ta-pm", END + HOUR);
+        expect(await messaged()).toEqual([["Reminder", "Shift: Tue 6 Oct, 12:35 pm – 5:00 pm"]]);
+      });
+
+      it.each([
+        ["ta-am", "ta-pm"],
+        ["ta-pm", "ta-am"],
+      ])("counts it when one record replaces both parts, %s deleted first", async (first, second) => {
+        await add("ta-2", right, ADDED);
+        await remove(first, ADDED + MINUTE);
+        await remove(second, ADDED + MINUTE);
+        await h.tick(right.end + GRACE + MINUTE);
+        expect(await messaged()).toEqual([]);
+      });
+    });
+
+    describe("leaves the form alone for a different Shift", () => {
+      const evening = { start: END + HOUR, end: END + 5 * HOUR };
+      const nextDay = { start: START + 24 * HOUR, end: END + 24 * HOUR };
+      const EVENING = "Shift: Tue 6 Oct, 6:02 pm – 10:02 pm";
+      // Longer than the time since the open record's clock-in, so only when the form was sent tells it apart.
+      const afternoon = { start: START + 4 * HOUR, end: END };
+      const AFTERNOON = "Shift: Tue 6 Oct, 1:00 pm – 5:02 pm";
+      const NOON = START + 3 * HOUR;
+      const NEXT_DAY = "Shift: Wed 7 Oct, 9:00 am – 5:02 pm";
+      const reminders = () => h.ct.dms.filter((d) => d.userId === JORDAN.userId).map((d) => d.text.match(/Shift: .*/)?.[0]);
+
+      it.each([
+        ["that afternoon", afternoon, AFTERNOON, NOON, NOON],
+        ["that afternoon, with the form credited after it", afternoon, AFTERNOON, NOON, afternoon.end + MINUTE],
+        ["later that day", evening, EVENING, SENT, SENT],
+        ["later that day, with the form credited after it", evening, EVENING, SENT, evening.end + MINUTE],
+        ["later that day, with the form sent during it", evening, EVENING, evening.end - 5 * MINUTE, evening.end - 5 * MINUTE],
+        ["the next day", nextDay, NEXT_DAY, SENT, SENT],
+        ["the next day, with the form credited after it", nextDay, NEXT_DAY, SENT, nextDay.end + MINUTE],
+        ["the next day, with the form sent during it", nextDay, NEXT_DAY, nextDay.end - 5 * MINUTE, nextDay.end - 5 * MINUTE],
+      ])("%s", async (_, times, line, sentAt, arrivesAt) => {
+        await open("ta-1", START);
+        if (arrivesAt <= times.end) await send(sentAt, arrivesAt);
+        await add("ta-other", times, times.end + 10);
+        if (arrivesAt > times.end) await send(sentAt, arrivesAt);
+        await remove("ta-1", times.end + 2 * MINUTE);
+        await h.tick(times.end + GRACE + MINUTE);
+        expect(reminders()).toEqual([line]);
+      });
+
+      it.each([
+        ["ta-2", "ta-3"],
+        ["ta-3", "ta-2"],
+      ])("when the right record, a shorter one, is there too (%s, with %s the different one)", async (rightId, otherId) => {
+        await open("ta-1", START);
+        await send(SENT);
+        await add(rightId, { start: START + 5 * MINUTE, end: START + 105 * MINUTE }, END + MINUTE);
+        await add(otherId, { start: START + 2 * HOUR, end: END }, END + MINUTE);
+        await remove("ta-1", END + 2 * MINUTE);
+        await h.tick(END + GRACE + MINUTE);
+        expect(reminders()).toEqual(["Shift: Tue 6 Oct, 11:00 am – 5:02 pm"]);
+      });
+
+      it("before it, running over its clock-in by a few minutes", async () => {
+        const early = { start: START - 4 * HOUR, end: START + 5 * MINUTE };
+        await open("ta-1", START);
+        await send(SENT);
+        await add("ta-other", early, ADDED);
+        await remove("ta-1", ADDED + MINUTE);
+        await h.tick(ADDED + GRACE);
+        expect(reminders()).toEqual(["Shift: Tue 6 Oct, 5:00 am – 9:05 am"]);
+      });
+    });
+
+    it("keeps the new one's own check when the delete is older than the open one's last edit, so ignored", async () => {
+      await open("ta-1", START);
+      await send(SENT);
+      await add("ta-2", right, ADDED);
+      await h.webhook({ ...timeActivity({ eventType: "admin_edit", userId: JORDAN.userId, id: "ta-1", start: START }), eventTimestamp: ADDED + HOUR });
+      await h.webhook(deletion({ userId: JORDAN.userId, id: "ta-1", at: ADDED }), { at: ADDED + HOUR + MINUTE });
+      await h.tick(ADDED + HOUR + 2 * MINUTE);
+      expect(h.ct.dms).toHaveLength(1);
+    });
+
+    it("moves on again when the new one is replaced too", async () => {
+      await open("ta-1", START);
+      await send(SENT);
+      await add("ta-2", right, ADDED);
+      await remove("ta-1", ADDED + MINUTE);
+      await add("ta-3", { start: START - 5 * MINUTE, end: END }, ADDED + 2 * MINUTE);
+      await remove("ta-2", ADDED + 3 * MINUTE);
+      await h.tick(END + GRACE + MINUTE);
+      expect(await messaged()).toEqual([]);
+    });
+  });
+
   describe("already reminded itself when the old one is deleted (#187)", () => {
     const ADMIN = { userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" as const };
     const later = { start: START + 5 * MINUTE, end: END + 10 * MINUTE };
