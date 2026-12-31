@@ -2,7 +2,7 @@
  * The D1 work list (ADR-0002, migrations/0001_init.sql). All times are Unix
  * seconds.
  */
-import type { TimeActivity } from "./connecteam/types.js";
+import type { FormSubmission, TimeActivity } from "./connecteam/types.js";
 import type { CreditCandidate } from "./crediting/choose.js";
 import type { AlertCondition, GoneSetting, SendKind } from "./messages/failureAlert.js";
 
@@ -675,15 +675,14 @@ export class WorkList {
   }
 
   /**
-   * A Shift's last segment is about to be deleted: a form credited to it counts
-   * for its replacement instead, if that still needs one (#187). So it does when
-   * the segment was never clocked out of, whatever parts are left (#196). Which
+   * A Shift Segment is about to be deleted. If it's its Shift's last (#187), or
+   * was never clocked out of (#196), a form credited to that Shift counts for
+   * its replacement instead, if that still needs one. Which
    * Shift that is, is in ADR-0001. Part of the delete's own batch, so no edit or
    * credit can land in between.
    */
   #moveCredit(shiftId: string, d: RecordDelete, now: number): D1PreparedStatement[] {
     const moving = `user_id = (SELECT user_id FROM shifts WHERE id = ?1) AND credited_submission_id LIKE '${MOVING}%'`;
-    // One treated as ending at its planned end has an end to compare (#24).
     const replacesOpen = `(old.end_at IS NULL AND ${REPLACES_OPEN("worked", "gone", "covered.start_at", "old.credited_sent_at")})`;
     return [
       this.db
@@ -1028,7 +1027,7 @@ export class WorkList {
    * Shift no longer needs a form or the submission already counts for another.
    * Its Reminder Task, if any, is due `now` to be closed.
    */
-  async credit(shiftId: string, submission: { formSubmissionId: string; submissionTimestamp: number }, now: number): Promise<boolean> {
+  async credit(shiftId: string, submission: Pick<FormSubmission, "formSubmissionId" | "submissionTimestamp">, now: number): Promise<boolean> {
     const { formSubmissionId, submissionTimestamp } = submission;
     const [r] = await this.db.batch([
       this.db

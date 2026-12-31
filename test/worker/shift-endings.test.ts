@@ -547,6 +547,8 @@ describe("a Shift restored as a record we don't know (#164)", () => {
 });
 
 describe("a Shift replaced by a new record with an earlier start (#167)", () => {
+  const ADMIN = { userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" as const };
+  const NEXT_MORNING = END + 16 * HOUR;
   const REPLACED = END + 2 * HOUR;
   const earlier = { start: START - 5 * MINUTE, end: END };
   const submitted = (at: number) => {
@@ -876,12 +878,10 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
   });
 
   describe("never clocked out of, with its form already sent (#196)", () => {
-    const ADMIN = { userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" as const };
     // 9:05 am to 5:00 pm.
     const right = { start: START + 5 * MINUTE, end: END - 2 * MINUTE };
     const SENT = END - 7 * MINUTE;
     const ADDED = END + 8 * MINUTE;
-    const NEXT_MORNING = END + 16 * HOUR;
     const open = (id: string, start: number) => h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id, start }));
     const send = (sentAt: number, at = sentAt) => h.webhook(formSubmission(submitted(sentAt)), { at });
     /** Who was messaged about which Shift, by the next morning. */
@@ -1023,6 +1023,25 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       expect(h.ct.dms).toHaveLength(1);
     });
 
+    it.each([
+      ["ta-2a", "ta-2b"],
+      ["ta-2b", "ta-2a"],
+    ])("counts it when the new one has a break, %s added first", async (first, second) => {
+      const lunch = { start: START + 1.5 * HOUR, end: START + 2 * HOUR };
+      const parts: Record<string, { start: number; end: number }> = {
+        "ta-2a": { start: right.start, end: lunch.start },
+        "ta-2b": { start: lunch.end, end: right.end },
+      };
+      await open("ta-1", START);
+      await send(SENT);
+      await add(first, parts[first]!, ADDED);
+      await h.webhook(manualBreak({ eventType: "admin_add", userId: JORDAN.userId, id: "br-1", ...lunch }), { at: ADDED });
+      await add(second, parts[second]!, ADDED);
+      await remove("ta-1", ADDED + MINUTE);
+      await h.tick(right.end + GRACE + MINUTE);
+      expect(await messaged()).toEqual([]);
+    });
+
     it("moves on again when the new one is replaced too", async () => {
       await open("ta-1", START);
       await send(SENT);
@@ -1036,10 +1055,8 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
   });
 
   describe("already reminded itself when the old one is deleted (#187)", () => {
-    const ADMIN = { userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" as const };
     const later = { start: START + 5 * MINUTE, end: END + 10 * MINUTE };
     const DELETED = END + HOUR;
-    const NEXT_MORNING = END + 16 * HOUR;
     const escalations = () => h.ct.dms.filter((d) => d.userId === ADMIN.userId).map((d) => d.text.match(/Shift: .*/)?.[0]);
 
     beforeEach(() => {
