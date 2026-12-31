@@ -136,6 +136,12 @@ const STILL_ITS_SHIFT = (shiftId: string, id: string) =>
   `((${shiftId} = ${id} OR EXISTS (SELECT 1 FROM shifts WHERE id = ${shiftId}))
     AND NOT EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ${id} AND shift_id != ${shiftId}))`;
 
+/** Whose manual break it is, and where it started when looked up. */
+interface BreakStart {
+  user_id: number;
+  start_at: number;
+}
+
 /** Whether a manual break starts where it did when looked up; `start` is `NULL` for one not recorded then (#201). Both are parameters. */
 const STILL_STARTS_AT = (id: string, start: string) => `(SELECT start_at FROM manual_breaks WHERE time_activity_id = ${id}) IS ${start}`;
 
@@ -155,7 +161,7 @@ const REPLACES_OPEN = (worked: string, open: string, shiftStart: string, sentAt:
     AND ${worked}.start_at - ${open}.start_at <= ${worked}.end_at - ${worked}.start_at
     AND ${shiftStart} - ${worked}.start_at <= ${worked}.end_at - ${shiftStart})`;
 
-/** How many times a Shift Segment's Shift, or its replacement, is looked up again, or a manual break: each means another delivery changed it meanwhile (#173, #190, #195, #201). */
+/** How many times a Shift Segment's Shift, its replacement or a manual break is looked up again: each means another delivery changed it meanwhile (#173, #190, #195, #201). */
 const MAX_LOOKUPS = 10;
 
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
@@ -551,21 +557,22 @@ export class WorkList {
    * start, so `change` must do nothing unless the break {@link STILL_STARTS_AT}
    * it. If another delivery moved it in between, both run again (#201).
    */
-  async #changeBreak(id: string, change: (was: { user_id: number; start_at: number } | null) => D1PreparedStatement[]): Promise<void> {
-    for (let i = 0; i <= MAX_LOOKUPS; i++) {
-      const was = await this.db
-        .prepare("SELECT user_id, start_at FROM manual_breaks WHERE time_activity_id = ?")
-        .bind(id)
-        .first<{ user_id: number; start_at: number }>();
-      const [r] = await this.db.batch<{ current: number }>([
-        // First, as the change itself moves the start.
-        this.db.prepare(`SELECT ${STILL_STARTS_AT("?1", "?2")} AS current`).bind(id, was?.start_at ?? null),
-        ...change(was),
-      ]);
-      if (r!.results[0]!.current === 1) return;
+  async #changeBreak(id: string, change: (was: BreakStart | null) => D1PreparedStatement[]): Promise<void> {
+    for (let i = 0; !(await this.#tryChangeBreak(id, change)); i++) {
+      // Failing the delivery makes Connecteam send it again.
+      if (i === MAX_LOOKUPS) throw new Error("a manual break kept moving while it was changed");
     }
-    // Failing the delivery makes Connecteam send it again.
-    throw new Error("a manual break kept moving while it was changed");
+  }
+
+  /** Look up a manual break and change it. `false`, with nothing changed, when it moved in between. */
+  async #tryChangeBreak(id: string, change: (was: BreakStart | null) => D1PreparedStatement[]): Promise<boolean> {
+    const was = await this.db.prepare("SELECT user_id, start_at FROM manual_breaks WHERE time_activity_id = ?").bind(id).first<BreakStart>();
+    const [r] = await this.db.batch<{ current: number }>([
+      // First, as the change itself moves the start.
+      this.db.prepare(`SELECT ${STILL_STARTS_AT("?1", "?2")} AS current`).bind(id, was?.start_at ?? null),
+      ...change(was),
+    ]);
+    return r!.results[0]!.current === 1;
   }
 
   /**
@@ -801,6 +808,8 @@ export class WorkList {
              due_at = CASE
                WHEN ${tooLate} THEN NULL
                WHEN r.end_at IS NULL THEN ${SCHEDULE_CHECK_DUE}
+               -- The same end: a failing Reminder keeps waiting for its next try (#201).
+               WHEN shifts.status = 'grace' AND r.end_at = shifts.end_at THEN shifts.due_at
                ELSE r.end_at + ${grace} END,
              status = CASE WHEN ${tooLate} THEN 'too_late' WHEN r.end_at IS NULL THEN 'open' ELSE 'grace' END,
              ended_by_schedule = 0

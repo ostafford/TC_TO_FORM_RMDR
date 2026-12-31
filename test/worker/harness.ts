@@ -55,7 +55,8 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
         return typeof v === "function" ? v.bind(db) : v;
       }
       return async (statements: D1PreparedStatement[]) => {
-        const sql = (statements[0] as { statement?: string } | undefined)?.statement ?? "";
+        const sqlOf = (s?: D1PreparedStatement) => (s as { statement?: string } | undefined)?.statement ?? "";
+        const sql = sqlOf(statements[0]);
         if (h.beforeCredit && sql.trimStart().startsWith("UPDATE shifts SET status = 'submitted'")) {
           const hook = h.beforeCredit;
           h.beforeCredit = null;
@@ -71,14 +72,13 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
           h.beforeRecord = null;
           await hook();
         }
-        const changesBreak = (s: D1PreparedStatement) =>
-          /^\s*(INSERT INTO|DELETE FROM) manual_breaks/.test((s as { statement?: string }).statement ?? "");
+        const changesBreak = (s: D1PreparedStatement) => /^\s*(INSERT INTO|DELETE FROM) manual_breaks/.test(sqlOf(s));
         if (h.beforeBreak && statements.some(changesBreak)) {
           const hook = h.beforeBreak;
           h.beforeBreak = null;
           await hook();
         }
-        const removes = (s: D1PreparedStatement) => /^\s*DELETE FROM shift_segments/.test((s as { statement?: string }).statement ?? "");
+        const removes = (s: D1PreparedStatement) => /^\s*DELETE FROM shift_segments/.test(sqlOf(s));
         if (h.beforeSegmentDelete && statements.some(removes)) {
           const hook = h.beforeSegmentDelete;
           h.beforeSegmentDelete = null;

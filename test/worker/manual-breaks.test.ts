@@ -827,7 +827,7 @@ describe("a break whose start is moved (#201)", () => {
       expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 1:00 pm – 5:00 pm"]);
     });
 
-    it("counts when two edits are handled at the same moment", async () => {
+    it("ends both at their last clock-outs when two edits moving it on are handled at the same moment", async () => {
       await brk("admin_add", "br-1", LUNCH);
       h.beforeBreak = async () => {
         await editBreak(FIVE, undefined, FIVE + MINUTE);
@@ -857,6 +857,28 @@ describe("a break whose start is moved (#201)", () => {
       await h.tick(SIX + GRACE);
       expect(remindedOf()).toEqual([DAY, "Shift: Tue 6 Oct, 5:30 pm – 6:00 pm"]);
     });
+  });
+
+  it.each([
+    ["the Shift it came from", "older than one already applied", FIVE],
+    ["the Shift it would move to", "older than the break's delete", syd(16)],
+  ])("doesn't hurry a failing Reminder's next try for %s, by an edit %s", async (_, what, breakAt) => {
+    const DMS = `/chat/v1/conversations/privateMessage/${user}`;
+    await segment("clock_out", "ta-1", START, FIVE);
+    await brk("admin_add", "br-1", breakAt, breakAt + 10 * MINUTE);
+    if (what === "older than the break's delete") await deleteBreak(EDITED);
+    h.ct.failAll("POST", DMS, 503);
+    // Tries, with waits of 1, 2, 4 and 8 minutes after them.
+    const first = syd(17, 40);
+    for (let m = 0; m <= 7; m++) await h.tick(first + m * MINUTE);
+    const tries = h.ct.callsTo("POST", DMS).length;
+    expect(tries).toBe(4);
+
+    await editBreak(breakAt === FIVE ? SIX : FIVE, breakAt === FIVE ? SIX_15 : FIVE + 10 * MINUTE, breakAt + MINUTE, first + 8 * MINUTE);
+    await h.tick(first + 8 * MINUTE);
+    expect(h.ct.callsTo("POST", DMS)).toHaveLength(tries);
+    await h.tick(first + 15 * MINUTE);
+    expect(h.ct.callsTo("POST", DMS)).toHaveLength(tries + 1);
   });
 
   it("leaves no Shift open when it's deleted at the same moment as it's moved", async () => {
@@ -904,6 +926,7 @@ describe("a break whose start is moved (#201)", () => {
     await h.tick(syd(17, 40));
     await editBreak(SIX, SIX_15);
     await h.tick(syd(19));
+    expect(checks()).toHaveLength(1);
     expect(h.ct.dms).toHaveLength(1);
   });
 });
