@@ -665,6 +665,51 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
     expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm", "Shift: Tue 6 Oct, 8:55 am – 12:00 pm"]);
   });
 
+  describe("a different Shift, whose short first part falls within the old one (#195)", () => {
+    const supper = { start: END + 3 * MINUTE, end: END + 33 * MINUTE };
+    const end = END + 5 * HOUR;
+    const DAY = "Shift: Tue 6 Oct, 9:00 am – 5:02 pm";
+    const EVENING = "Shift: Tue 6 Oct, 4:57 pm – 10:02 pm";
+    const firstPart = () => h.webhook(event("clock_out", { id: "ta-eve-1", start: END - 5 * MINUTE, end: supper.start }));
+    const secondPart = () => h.webhook(event("clock_out", { id: "ta-eve-2", start: supper.end, end }));
+
+    it("gets its own Reminder", async () => {
+      await h.webhook(event("clock_out"));
+      await firstPart();
+      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...supper }));
+      await h.tick(END + GRACE);
+      await secondPart();
+      await remove("ta-1", end + MINUTE);
+      await h.tick(end + GRACE);
+      expect(remindedOf()).toEqual([DAY, EVENING]);
+    });
+
+    it("gets its own Reminder when the old one is deleted during its break", async () => {
+      await h.webhook(event("clock_out"));
+      await firstPart();
+      await h.webhook(manualBreak({ eventType: "clock_in", userId: JORDAN.userId, id: "br-1", start: supper.start }));
+      await h.tick(END + GRACE);
+      await remove("ta-1", END + GRACE + MINUTE);
+      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...supper }));
+      await secondPart();
+      await h.tick(end + GRACE);
+      expect(remindedOf()).toEqual([DAY, EVENING]);
+    });
+
+    it("gets its own Reminder when its later end is saved at the same moment as the delete", async () => {
+      await h.webhook(event("clock_out"));
+      await firstPart();
+      await h.tick(END + GRACE);
+      h.beforeFold = async () => {
+        await h.webhook({ ...event("admin_edit", { id: "ta-eve-1", start: END - 5 * MINUTE, end }), eventTimestamp: END + GRACE + MINUTE });
+      };
+      await remove("ta-1", END + GRACE + MINUTE);
+      expect(h.beforeFold).toBeNull();
+      await h.tick(end + GRACE);
+      expect(remindedOf()).toEqual([DAY, EVENING]);
+    });
+  });
+
   describe("recorded during the old one's Grace Period, and ending later", () => {
     const later = { start: START - 5 * MINUTE, end: END + 10 * MINUTE };
 
