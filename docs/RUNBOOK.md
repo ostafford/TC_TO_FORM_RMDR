@@ -126,7 +126,10 @@ was.
 1. Before it, run `npm run sandbox:upgrade`. It goes live from the live commit to
    the code you have checked out, on made-up data, and stops with an error if the new
    migrations lose a record or change a value there. It can't tell for a table it
-   shows with 0 records before.
+   shows with 0 records before. Until the new app takes over, messages are checked
+   against the live commit's own story, so new wording passes. A message moved
+   from one side of 10:05 PM to the other can still fail it, and so can a new
+   person who shows a bug the live app still has.
 2. After it, put the commit you deployed (`git rev-parse HEAD`) in
    [`sandbox/app/live.ts`](../sandbox/app/live.ts), through a pull request.
    Otherwise the next rehearsal starts from the wrong app.

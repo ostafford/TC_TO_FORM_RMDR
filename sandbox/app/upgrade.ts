@@ -3,30 +3,36 @@
  * made-up company's day, the new migrations run on its database at 10:00 PM, and
  * the app in this folder takes over at 10:05 PM.
  */
-import { cpSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkOut } from "../shared/checkout.js";
 import type { Sandbox } from "../shared/start.js";
-import type { Does } from "./company.js";
+import { COMPANY, type Does } from "./company.js";
 import { command, CONFIG } from "./command.js";
 import { migrate, migrateAndCompare, readMigrations } from "./database.js";
 import { LIVE_COMMIT } from "./live.js";
+import { loadLiveStory } from "./live-story.js";
 import { CONNECTEAM_PATH } from "./settings.js";
 import { playCompany } from "./story.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const REPO = "https://github.com/ostafford/TC_TO_FORM_RMDR";
+const TAKEOVER = "10:05 PM";
 
-/** The live app's code and migrations, with today's sandbox around them. */
-function liveApp(into: string) {
-  checkOut(LIVE_COMMIT, ["src", "migrations"], [ROOT, REPO], into);
-  for (const folder of ["sandbox", "test/worker"]) {
+/** The live app's code and migrations, with today's sandbox around them, and the live commit's own story. */
+async function liveApp(folder: string) {
+  const [own, into] = [join(folder, "own"), join(folder, "live")];
+  mkdirSync(own);
+  // Its story is imported from there, and package.json says that's an ES module.
+  checkOut(LIVE_COMMIT, ["src", "migrations", "sandbox", "test/worker", "package.json"], [ROOT, REPO], own);
+  for (const code of ["src", "migrations"]) cpSync(join(own, code), join(into, code), { recursive: true });
+  for (const code of ["sandbox", "test/worker"]) {
     // Only code and config, so never a `.dev.vars`.
-    cpSync(join(ROOT, folder), join(into, folder), { recursive: true, filter: (from) => statSync(from).isDirectory() || /\.(ts|jsonc)$/.test(from) });
+    cpSync(join(ROOT, code), join(into, code), { recursive: true, filter: (from) => statSync(from).isDirectory() || /\.(ts|jsonc)$/.test(from) });
   }
-  return { configPath: join(into, "sandbox/app/wrangler.jsonc"), migrations: join(into, "migrations") };
+  return { configPath: join(into, "sandbox/app/wrangler.jsonc"), migrations: join(into, "migrations"), story: await loadLiveStory(own, COMPANY) };
 }
 
 /**
@@ -76,7 +82,7 @@ const AROUND_IT: Record<string, Does[]> = {
 await command(async (sandbox, say) => {
   const folder = mkdtempSync(join(tmpdir(), "sandbox-live-"));
   try {
-    const live = liveApp(folder);
+    const live = await liveApp(folder);
     const ran = await readMigrations(live.migrations);
     const waiting = (await readMigrations()).filter(({ name }) => !ran.some((m) => m.name === name));
     // Today's app started first, so one that can't start is found now and not at 10:05 PM.
@@ -86,6 +92,7 @@ await command(async (sandbox, say) => {
 
     await playCompany(sandbox, say, {
       days: AROUND_IT,
+      live: { story: live.story, until: TAKEOVER },
       steps: [
         {
           at: "10:00 PM",
@@ -93,7 +100,7 @@ await command(async (sandbox, say) => {
           run: () => migrateAndCompare(sandbox, waiting),
         },
         { at: "10:00 PM", what: `The live app carries on, on the ${waiting.length ? "changed" : "same"} database` },
-        { at: "10:05 PM", what: "The new app takes over", run: () => takeOver(sandbox, CONFIG) },
+        { at: TAKEOVER, what: "The new app takes over", run: () => takeOver(sandbox, CONFIG) },
       ],
     });
   } finally {

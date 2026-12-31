@@ -9,6 +9,7 @@ import { deletion, formSubmission, manualBreak, timeActivity } from "../../test/
 import { startClock } from "../shared/clock.js";
 import { play, type Expected, type Step } from "../shared/play.js";
 import type { Sandbox } from "../shared/start.js";
+import { allDue, dueFromLive, type OwnStory } from "./live-story.js";
 import { COMPANY, person, type Does, type Gets, type Person } from "./company.js";
 import { CONNECTEAM_PATH, SCHEDULER_ID, SETTINGS, SUBMIT_PATH, type Held } from "./settings.js";
 
@@ -37,6 +38,8 @@ export interface Extra {
   steps: (Omit<Step, "at"> & { at: string })[];
   /** More for some of the company to do, by first name. It mustn't change who gets what. */
   days: Record<string, Does[]>;
+  /** The live app plays up to and including `until`, and is held to its own story. */
+  live?: { story: OwnStory; until: string };
 }
 
 /**
@@ -195,12 +198,19 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
     }
   }
 
+  const ownStory: OwnStory = { company, settings: SETTINGS, expected };
+  let due = allDue(ownStory);
+  if (extra.live) {
+    const until = at(extra.live.until);
+    due = [...dueFromLive(extra.live.story, ownStory).filter(({ gets }) => at(gets.at) <= until), ...due.filter(({ gets }) => at(gets.at) > until)];
+  }
+
   let seen = 0;
   await play(
     {
       people: company.map((p) => p.firstName),
       steps,
-      expected: company.flatMap((who) => (who.gets ?? []).map((gets) => expected(who, gets, at(gets.at), today))),
+      expected: due.map((message) => message.expected(message.who, message.gets, at(message.gets.at), today)),
       until: at("7:05 AM tomorrow"),
     },
     {
