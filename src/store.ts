@@ -136,6 +136,9 @@ const STILL_ITS_SHIFT = (shiftId: string, id: string) =>
   `((${shiftId} = ${id} OR EXISTS (SELECT 1 FROM shifts WHERE id = ${shiftId}))
     AND NOT EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ${id} AND shift_id != ${shiftId}))`;
 
+/** Whether a manual break starts where it did when looked up; `start` is `NULL` for one not recorded then (#201). Both are parameters. */
+const STILL_STARTS_AT = (id: string, start: string) => `(SELECT start_at FROM manual_breaks WHERE time_activity_id = ${id}) IS ${start}`;
+
 /** The user's Shift with a segment ending exactly at `at`, or `NULL`. `userId` and `at` are parameters. */
 const SHIFT_ENDING_AT = (userId: string, at: string) =>
   `(SELECT ending.shift_id FROM shift_segments ending JOIN shifts owner ON owner.id = ending.shift_id
@@ -152,7 +155,7 @@ const REPLACES_OPEN = (worked: string, open: string, shiftStart: string, sentAt:
     AND ${worked}.start_at - ${open}.start_at <= ${worked}.end_at - ${worked}.start_at
     AND ${shiftStart} - ${worked}.start_at <= ${worked}.end_at - ${shiftStart})`;
 
-/** How many times a Shift Segment's Shift, or its replacement, is looked up again: each means another delivery changed it meanwhile (#173, #190, #195). */
+/** How many times a Shift Segment's Shift, or its replacement, is looked up again, or a manual break: each means another delivery changed it meanwhile (#173, #190, #195, #201). */
 const MAX_LOOKUPS = 10;
 
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
@@ -499,25 +502,29 @@ export class WorkList {
   /**
    * Record a manual break (#23): started, ended, added or edited. The Shift
    * whose last segment ends exactly where it starts stays open while it's
-   * open, and ends at its end if no segment resumes there (ADR-0001). A
+   * open, and ends at its end if no segment resumes there (ADR-0001). When its
+   * start moves, so do the times of the Shift it started from before (#201). A
    * delivery older than the last one applied (#83), or than the break's delete
    * (#151), is ignored. One atomic batch, and safe to repeat.
    */
   async recordBreak(w: BreakWrite, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     const a = w.activity;
     const graceSeconds = opts.gracePeriodMinutes * 60;
-    await this.db.batch([
+    await this.#changeBreak(a.id, (was) => [
       this.db
         .prepare(
           `INSERT INTO manual_breaks (time_activity_id, user_id, start_at, end_at, event_at)
-           SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${NOT_DELETED_SINCE("?1", "?5")}
+           SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${NOT_DELETED_SINCE("?1", "?5")} AND ${STILL_STARTS_AT("?1", "?6")}
            ON CONFLICT (time_activity_id) DO UPDATE SET
              start_at = excluded.start_at, end_at = COALESCE(excluded.end_at, manual_breaks.end_at),
              event_at = COALESCE(excluded.event_at, manual_breaks.event_at)
            WHERE ${NOT_OLDER("manual_breaks")}`,
         )
-        .bind(a.id, w.userId, a.start.timestamp, a.end?.timestamp ?? null, w.eventAt ?? null),
+        .bind(a.id, w.userId, a.start.timestamp, a.end?.timestamp ?? null, w.eventAt ?? null, was?.start_at ?? null),
       ...this.#refreshTimes({ userId: w.userId, endingAt: a.start.timestamp }, graceSeconds, opts.now),
+      ...(was && was.start_at !== a.start.timestamp
+        ? this.#refreshTimes({ userId: was.user_id, endingAt: was.start_at }, graceSeconds, opts.now)
+        : []),
     ]);
     await this.#joinAcrossBreaks(w.userId, graceSeconds, opts.now);
   }
@@ -530,16 +537,35 @@ export class WorkList {
    */
   async deleteBreak(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     await this.#rememberDelete(d);
-    const known = await this.db
-      .prepare("SELECT user_id, start_at FROM manual_breaks WHERE time_activity_id = ?")
-      .bind(d.timeActivityId)
-      .first<{ user_id: number; start_at: number }>();
-    await this.db.batch([
+    await this.#changeBreak(d.timeActivityId, (was) => [
       this.db
-        .prepare(`DELETE FROM manual_breaks WHERE time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")}`)
-        .bind(d.timeActivityId, d.eventAt),
-      ...(known ? this.#refreshTimes({ userId: known.user_id, endingAt: known.start_at }, opts.gracePeriodMinutes * 60, opts.now) : []),
+        .prepare(`DELETE FROM manual_breaks WHERE time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")} AND ${STILL_STARTS_AT("?1", "?3")}`)
+        .bind(d.timeActivityId, d.eventAt, was?.start_at ?? null),
+      ...(was ? this.#refreshTimes({ userId: was.user_id, endingAt: was.start_at }, opts.gracePeriodMinutes * 60, opts.now) : []),
     ]);
+  }
+
+  /**
+   * Change a manual break in one atomic batch, given the break as it was, or
+   * `null` for one not recorded. The Shift it started from is found by that old
+   * start, so `change` must do nothing unless the break {@link STILL_STARTS_AT}
+   * it. If another delivery moved it in between, both run again (#201).
+   */
+  async #changeBreak(id: string, change: (was: { user_id: number; start_at: number } | null) => D1PreparedStatement[]): Promise<void> {
+    for (let i = 0; i <= MAX_LOOKUPS; i++) {
+      const was = await this.db
+        .prepare("SELECT user_id, start_at FROM manual_breaks WHERE time_activity_id = ?")
+        .bind(id)
+        .first<{ user_id: number; start_at: number }>();
+      const [r] = await this.db.batch<{ current: number }>([
+        // First, as the change itself moves the start.
+        this.db.prepare(`SELECT ${STILL_STARTS_AT("?1", "?2")} AS current`).bind(id, was?.start_at ?? null),
+        ...change(was),
+      ]);
+      if (r!.results[0]!.current === 1) return;
+    }
+    // Failing the delivery makes Connecteam send it again.
+    throw new Error("a manual break kept moving while it was changed");
   }
 
   /**

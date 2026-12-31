@@ -71,7 +71,9 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
           h.beforeRecord = null;
           await hook();
         }
-        if (h.beforeBreak && /^\s*(INSERT INTO|DELETE FROM) manual_breaks/.test(sql)) {
+        const changesBreak = (s: D1PreparedStatement) =>
+          /^\s*(INSERT INTO|DELETE FROM) manual_breaks/.test((s as { statement?: string }).statement ?? "");
+        if (h.beforeBreak && statements.some(changesBreak)) {
           const hook = h.beforeBreak;
           h.beforeBreak = null;
           await hook();
