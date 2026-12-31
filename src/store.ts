@@ -523,12 +523,11 @@ export class WorkList {
       .prepare("SELECT user_id, start_at FROM manual_breaks WHERE time_activity_id = ?")
       .bind(d.timeActivityId)
       .first<{ user_id: number; start_at: number }>();
-    if (!known) return;
     await this.db.batch([
       this.db
         .prepare(`DELETE FROM manual_breaks WHERE time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")}`)
         .bind(d.timeActivityId, d.eventAt),
-      ...this.#refreshTimes({ userId: known.user_id, endingAt: known.start_at }, opts.gracePeriodMinutes * 60, opts.now),
+      ...(known ? this.#refreshTimes({ userId: known.user_id, endingAt: known.start_at }, opts.gracePeriodMinutes * 60, opts.now) : []),
     ]);
   }
 
