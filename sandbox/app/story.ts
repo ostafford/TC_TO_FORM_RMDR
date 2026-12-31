@@ -210,7 +210,7 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
     {
       people: company.map((p) => p.firstName),
       steps,
-      expected: due.map(({ who, gets, expected }) => expected(who, gets, at(gets.at), today)),
+      expected: due.map((message) => message.expected(message.who, message.gets, at(message.gets.at), today)),
       until: at("7:05 AM tomorrow"),
     },
     {

@@ -23,8 +23,8 @@ export interface Due {
   expected: typeof expected;
 }
 
-/** Reads the story in a checkout of the live commit. `company` is today's. */
-export async function readLiveStory(checkout: string, company: Person[]): Promise<OwnStory> {
+/** Loads the story in a checkout of the live commit, and has it speak about `company`, today's. */
+export async function loadLiveStory(checkout: string, company: Person[]): Promise<OwnStory> {
   const load = (file: string) => import(pathToFileURL(join(checkout, "sandbox/app", file)).href);
   const [{ COMPANY }, { SETTINGS }, { expected }] = (await Promise.all(["company.ts", "settings.ts", "story.ts"].map(load))) as [
     { COMPANY: Person[] },
@@ -46,13 +46,14 @@ function involved({ who, gets }: Due): string[] {
       return [who.firstName, gets.about];
     case "Escalation Summary":
       return [who.firstName, ...Object.keys(gets.naming)];
-    default:
+    case "Reminder":
+    case "still clocked in Reminder":
       return [who.firstName];
   }
 }
 
 /** All that decides what someone gets, without what the story says they get. */
-const life = ({ gets: _, day = [], ...rest }: Person) => ({ ...rest, day: day.filter((did) => !("note" in did)) });
+const whatDecides = ({ gets: _, day = [], ...rest }: Person) => ({ ...rest, day: day.filter((did) => !("note" in did)) });
 
 /**
  * The live app's messages: when its own story says, in that story's words. But
@@ -65,7 +66,7 @@ export function dueFromLive(live: OwnStory, today: OwnStory): Due[] {
     today.company
       .filter((now) => {
         const then = live.company.find((p) => p.firstName === now.firstName);
-        return sameSettings && then && isDeepStrictEqual(life(then), life(now));
+        return sameSettings && then && isDeepStrictEqual(whatDecides(then), whatDecides(now));
       })
       .map((p) => p.firstName),
   );

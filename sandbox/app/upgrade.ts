@@ -13,7 +13,7 @@ import { COMPANY, type Does } from "./company.js";
 import { command, CONFIG } from "./command.js";
 import { migrate, migrateAndCompare, readMigrations } from "./database.js";
 import { LIVE_COMMIT } from "./live.js";
-import { readLiveStory } from "./live-story.js";
+import { loadLiveStory } from "./live-story.js";
 import { CONNECTEAM_PATH } from "./settings.js";
 import { playCompany } from "./story.js";
 
@@ -25,14 +25,14 @@ const TAKEOVER = "10:05 PM";
 async function liveApp(folder: string) {
   const [own, into] = [join(folder, "own"), join(folder, "live")];
   mkdirSync(own);
-  // package.json says its code is made of ES modules.
+  // Its story is imported from there, and package.json says that's an ES module.
   checkOut(LIVE_COMMIT, ["src", "migrations", "sandbox", "test/worker", "package.json"], [ROOT, REPO], own);
   for (const code of ["src", "migrations"]) cpSync(join(own, code), join(into, code), { recursive: true });
   for (const code of ["sandbox", "test/worker"]) {
     // Only code and config, so never a `.dev.vars`.
     cpSync(join(ROOT, code), join(into, code), { recursive: true, filter: (from) => statSync(from).isDirectory() || /\.(ts|jsonc)$/.test(from) });
   }
-  return { configPath: join(into, "sandbox/app/wrangler.jsonc"), migrations: join(into, "migrations"), story: await readLiveStory(own, COMPANY) };
+  return { configPath: join(into, "sandbox/app/wrangler.jsonc"), migrations: join(into, "migrations"), story: await loadLiveStory(own, COMPANY) };
 }
 
 /**
