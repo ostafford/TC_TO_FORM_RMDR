@@ -599,8 +599,9 @@ export class WorkList {
     now: number,
     replacing?: { deleted: RecordDelete; start: number; end: number },
   ): Promise<boolean> {
-    // Each statement checks again: a cron run may have claimed the Reminder since, or a newer edit outdated the delete or moved the folded Shift.
+    // Each statement checks again, as either Shift may have changed since: a Reminder claimed, a newer edit, or the kept one gone (#189).
     const still = `${FOLDABLE("?2")}
+      AND EXISTS (SELECT 1 FROM shifts WHERE id = ?1 AND deleted_at IS NULL)
       AND (?3 IS NULL OR (
         EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ?3 AND ${NOT_EDITED_SINCE("?4")})
         AND EXISTS (SELECT 1 FROM shifts WHERE id = ?2 AND start_at = ?5 AND end_at = ?6)))`;
@@ -655,7 +656,7 @@ export class WorkList {
         `SELECT gone.shift_id AS keep, other.id AS fold, other.start_at AS start, other.end_at AS end
          FROM (SELECT ss.time_activity_id, ss.shift_id, s.user_id, ss.start_at, COALESCE(ss.end_at, s.end_at) AS end_at
                FROM shift_segments ss JOIN shifts s ON s.id = ss.shift_id
-               WHERE ss.time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")}) AS gone
+               WHERE ss.time_activity_id = ?1 AND s.deleted_at IS NULL AND ${NOT_EDITED_SINCE("?2")}) AS gone
          JOIN ${COVERED("(SELECT s.user_id FROM shift_segments ss JOIN shifts s ON s.id = ss.shift_id WHERE ss.time_activity_id = ?1)")} covered
            ON covered.id = gone.shift_id
          JOIN shifts other ON other.user_id = gone.user_id AND other.id != gone.shift_id

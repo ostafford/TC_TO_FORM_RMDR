@@ -6,6 +6,7 @@
  * the break's `clock_in`; resuming sends the break's `clock_out`, then a new
  * segment's `clock_in`.
  */
+import { env } from "cloudflare:test";
 import { describe, it, expect, beforeEach } from "vitest";
 import { FORM_ID, deletion, formSubmission, harness, manualBreak, resetDb, timeActivity } from "./harness.js";
 
@@ -593,5 +594,77 @@ describe("a segment saved at the same moment as its Shift is joined to another a
       await h.tick(END + NEXT_DAY + GRACE);
       expect(h.ct.dms).toEqual([]);
     });
+  });
+});
+
+describe("a Shift that goes at the same moment as another is joined to it across a break (#189)", () => {
+  /** The Shifts reminded about once the Grace Period is over. */
+  async function remindedOf() {
+    await h.tick(END + GRACE);
+    await h.tick(END + GRACE + MINUTE);
+    return h.ct.dms.map((d) => /Shift: .*/.exec(d.text)?.[0]);
+  }
+  const afternoon = () => segment("admin_add", "ta-2", BACK, END);
+
+  beforeEach(async () => {
+    await brk("admin_add", "br-1", LUNCH, BACK);
+  });
+
+  it("leaves the afternoon its own Reminder when the morning is deleted", async () => {
+    await segment("admin_add", "ta-1", START, LUNCH);
+    h.beforeFold = async () => {
+      await h.webhook(deletion({ userId: user, id: "ta-1", at: END }));
+    };
+    expect((await afternoon()).status).toBe(200);
+    expect(h.beforeFold).toBeNull();
+    expect(await remindedOf()).toEqual(["Shift: Tue 6 Oct, 12:30 pm – 5:02 pm"]);
+  });
+
+  it("is one Shift when the first and last of its three parts arrive together", async () => {
+    const TEA = syd(15);
+    const TEA_OVER = syd(15, 15);
+    await brk("admin_add", "br-2", TEA, TEA_OVER);
+    await segment("admin_add", "ta-2", BACK, TEA);
+
+    // The last part is about to join the middle one. The first part takes the
+    // middle one, then waits there until the last part's delivery is done.
+    // Its joins before and after that wait are the two inner hooks.
+    let first!: Promise<Response>;
+    let last!: Promise<Response>;
+    h.beforeFold = () =>
+      new Promise<void>((middleTaken) => {
+        h.beforeFold = async () => {
+          h.beforeFold = async () => {
+            middleTaken();
+            await last.catch(() => {});
+          };
+        };
+        first = segment("admin_add", "ta-1", START, LUNCH);
+      });
+    last = segment("admin_add", "ta-3", TEA_OVER, END);
+    expect((await last).status).toBe(200);
+    expect((await first).status).toBe(200);
+    expect(h.beforeFold).toBeNull();
+
+    expect(await remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm"]);
+  });
+
+  it("gets one Reminder when the afternoon joins the morning while its replacement takes its place", async () => {
+    await afternoon();
+    await segment("admin_add", "ta-2b", BACK - 5 * MINUTE, END);
+    h.beforeFold = async () => {
+      await segment("admin_add", "ta-1", START, LUNCH);
+    };
+    expect((await h.webhook(deletion({ userId: user, id: "ta-2", at: END + MINUTE }))).status).toBe(200);
+    expect(h.beforeFold).toBeNull();
+    expect(await remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm"]);
+  });
+
+  it("still takes the delete of an afternoon the old version left in a deleted Shift", async () => {
+    await afternoon();
+    await env.DB.prepare("UPDATE shifts SET deleted_at = ?").bind(END).run();
+    await segment("admin_add", "ta-2b", BACK - 5 * MINUTE, END);
+    expect((await h.webhook(deletion({ userId: user, id: "ta-2", at: END + MINUTE }))).status).toBe(200);
+    expect(await remindedOf()).toEqual(["Shift: Tue 6 Oct, 12:25 pm – 5:02 pm"]);
   });
 });
