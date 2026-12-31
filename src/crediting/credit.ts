@@ -26,7 +26,7 @@ export async function creditSubmission(
     if (already) return already;
     const target = chooseShift(submission, await store.creditCandidates(submission.submittingUserId), rules);
     if (!target) return null;
-    if (await store.credit(target, submission.formSubmissionId, now)) return target;
+    if (await store.credit(target, submission, now)) return target;
   }
   return null;
 }
