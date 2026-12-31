@@ -705,10 +705,11 @@ export class WorkList {
                    GROUP BY ss.shift_id HAVING COUNT(*) = COUNT(ss.end_at)) worked ON worked.shift_id = other.id
              WHERE old.id = ?1 AND old.credited_submission_id IS NOT NULL
                AND EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ?2 AND ${NOT_EDITED_SINCE("?3")})
-               AND (${replacesOpen}
-                 OR (NOT EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ?1 AND time_activity_id != ?2)
-                   AND ${MOSTLY_WITHIN("worked.start_at", "worked.end_at", "covered")}))
-             ORDER BY IIF(${replacesOpen}, ABS(worked.start_at - gone.start_at), NULL) NULLS LAST,
+               -- Another part keeps the form here, unless it's one from before a segment never clocked out of.
+               AND NOT EXISTS (SELECT 1 FROM shift_segments part WHERE part.shift_id = ?1 AND part.time_activity_id != ?2
+                 AND NOT (gone.end_at IS NULL AND part.end_at IS NOT NULL AND part.end_at <= gone.start_at AND worked.end_at > gone.start_at))
+               AND (${replacesOpen} OR ${MOSTLY_WITHIN("worked.start_at", "worked.end_at", "covered")})
+             ORDER BY IIF(${replacesOpen}, MAX(worked.start_at - gone.start_at, 0), NULL) NULLS LAST,
                ${OVERLAP("worked.start_at", "worked.end_at", "covered")} DESC LIMIT 1
            ) AS f
            WHERE shifts.id = f.id`,

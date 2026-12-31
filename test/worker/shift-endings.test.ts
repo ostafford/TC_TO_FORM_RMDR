@@ -959,6 +959,22 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       });
     });
 
+    it("counts it for the part after a break, treated as ending at its planned end", async () => {
+      const schedulerShiftId = "6a4765acf53a91b0ea084fb4:74692f68-51e8-4e4e-a8c8-cd4ac8918446";
+      const lunch = { start: START + 3 * HOUR, end: START + 3.5 * HOUR };
+      h.ct.addScheduler(10).addScheduledShift({ schedulerId: 10, id: schedulerShiftId, start: START, end: END, userId: JORDAN.userId });
+      await h.webhook(event("clock_out", { id: "ta-am", end: lunch.start, schedulerShiftId }));
+      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...lunch }));
+      await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-pm", start: lunch.end, schedulerShiftId }));
+      await h.tick(lunch.end + MINUTE);
+      await add("ta-2", { start: lunch.end + 5 * MINUTE, end: END - 10 * MINUTE }, END - 5 * MINUTE);
+      await h.tick(END);
+      await send(END + 5 * MINUTE);
+      await h.tick(END + GRACE);
+      await remove("ta-pm", END + HOUR);
+      expect(await messaged()).toEqual([["Reminder", "Shift: Tue 6 Oct, 12:35 pm – 4:52 pm"]]);
+    });
+
     describe("leaves the form alone for a different Shift", () => {
       const evening = { start: END + HOUR, end: END + 5 * HOUR };
       const nextDay = { start: START + 24 * HOUR, end: END + 24 * HOUR };
@@ -1000,6 +1016,43 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
         await remove("ta-1", END + 2 * MINUTE);
         await h.tick(END + GRACE + MINUTE);
         expect(reminders()).toEqual(["Shift: Tue 6 Oct, 11:00 am – 5:02 pm"]);
+      });
+
+      it("when the right record has the same clock-in, so is in the old Shift already", async () => {
+        await open("ta-1", START);
+        await send(SENT);
+        await add("ta-2", { start: START, end: START + 3 * HOUR }, END);
+        await add("ta-other", afternoon, END + MINUTE);
+        await remove("ta-1", END + 2 * MINUTE);
+        await h.tick(END + GRACE + MINUTE);
+        expect(reminders()).toEqual([AFTERNOON]);
+      });
+
+      it("when the right record has the same clock-in after a break, so is in the old Shift already", async () => {
+        const lunch = { start: START + 3 * HOUR, end: START + 3.5 * HOUR };
+        await h.webhook(event("clock_out", { id: "ta-am", end: lunch.start }));
+        await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...lunch }));
+        await open("ta-pm", lunch.end);
+        await send(START + 6.6 * HOUR);
+        await add("ta-2", { start: lunch.end, end: START + 6 * HOUR }, END);
+        await add("ta-other", { start: START + 6.5 * HOUR, end: START + 10.5 * HOUR }, START + 10.5 * HOUR);
+        await remove("ta-pm", START + 10.5 * HOUR + MINUTE);
+        await h.tick(START + 11 * HOUR + MINUTE);
+        expect(reminders()).toEqual(["Shift: Tue 6 Oct, 3:30 pm – 7:30 pm"]);
+      });
+
+      it("when the right record covers the part before the break too", async () => {
+        const lunch = { start: START + 3 * HOUR, end: START + 3.5 * HOUR };
+        await h.webhook(event("clock_out", { id: "ta-am", end: lunch.start }));
+        await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...lunch }));
+        await open("ta-pm", lunch.end);
+        await send(START + 6.6 * HOUR);
+        await add("ta-other", { start: START + 6.5 * HOUR, end: START + 10.5 * HOUR }, START + 10.5 * HOUR);
+        await h.webhook(event("admin_add", { id: "ta-2", start: START + 5 * MINUTE, end: START + 6 * HOUR }), { at: START + 6.1 * HOUR });
+        await remove("ta-am", START + 6.2 * HOUR);
+        await remove("ta-pm", START + 6.2 * HOUR);
+        await h.tick(START + 11 * HOUR + MINUTE);
+        expect(reminders()).toEqual(["Shift: Tue 6 Oct, 3:30 pm – 7:30 pm"]);
       });
 
       it("before it, running over its clock-in by a few minutes", async () => {
