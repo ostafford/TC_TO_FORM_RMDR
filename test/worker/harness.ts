@@ -71,6 +71,17 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
           h.beforeRecord = null;
           await hook();
         }
+        if (h.beforeBreak && /^\s*(INSERT INTO|DELETE FROM) manual_breaks/.test(sql)) {
+          const hook = h.beforeBreak;
+          h.beforeBreak = null;
+          await hook();
+        }
+        const removes = (s: D1PreparedStatement) => /^\s*DELETE FROM shift_segments/.test((s as { statement?: string }).statement ?? "");
+        if (h.beforeRemove && statements.some(removes)) {
+          const hook = h.beforeRemove;
+          h.beforeRemove = null;
+          await hook();
+        }
         return db.batch(statements);
       };
     },
@@ -121,6 +132,20 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
      * `null` once it has run.
      */
     beforeRecord: null as (() => Promise<void>) | null,
+
+    /**
+     * Runs once, just before the Worker next saves or deletes a manual break:
+     * for racing a clock-out or a fold with it (#190). Back to `null` once it
+     * has run.
+     */
+    beforeBreak: null as (() => Promise<void>) | null,
+
+    /**
+     * Runs once, just before the Worker next deletes a Shift Segment, after it
+     * has looked up its Shift: for racing a fold with it (#190). Back to
+     * `null` once it has run.
+     */
+    beforeRemove: null as (() => Promise<void>) | null,
 
     /** While set, any D1 statement it matches fails (#145). */
     failSql: null as RegExp | null,
