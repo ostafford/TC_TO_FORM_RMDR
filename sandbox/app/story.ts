@@ -9,7 +9,7 @@ import { deletion, formSubmission, manualBreak, timeActivity } from "../../test/
 import { startClock } from "../shared/clock.js";
 import { play, type Expected, type Step } from "../shared/play.js";
 import type { Sandbox } from "../shared/start.js";
-import { allDue, dueFromLive, type OwnStory } from "./live-story.js";
+import { allDue, rehearsal, type OwnStory, type Why } from "./live-story.js";
 import { COMPANY, person, type Does, type Gets, type Person } from "./company.js";
 import { CONNECTEAM_PATH, SCHEDULER_ID, SETTINGS, SUBMIT_PATH, type Held } from "./settings.js";
 
@@ -38,7 +38,7 @@ export interface Extra {
   steps: (Omit<Step, "at"> & { at: string })[];
   /** More for some of the company to do, by first name. It mustn't change who gets what. */
   days: Record<string, Does[]>;
-  /** The live app plays up to and including `until`, and is held to its own story. */
+  /** The live app plays up to and including `until`, and is held to its own story. Anyone the two stories can't agree on is left out. */
   live?: { story: OwnStory; until: string };
 }
 
@@ -127,11 +127,15 @@ function webhooksFor({ firstName, userId, scheduled }: Person) {
   };
 }
 
+const WHY: Record<Why, (until: string) => string> = {
+  new: () => "the live commit's story doesn't have them",
+  changed: () => "their day isn't as in the live commit's story",
+  moved: (until) => `a message about them moved from one side of ${until} to the other`,
+};
+
 /** Plays the whole company's day and night, saying each step. Throws if anyone's messages aren't as their entry says. */
 export async function playCompany(sandbox: Sandbox, say: (line: string) => void, extra: Extra = { steps: [], days: {} }): Promise<void> {
-  // The pretend Connecteam in ./worker.ts has these same people.
-  const company = COMPANY;
-  for (const { firstName } of company) person(firstName);
+  for (const { firstName } of COMPANY) person(firstName);
   for (const firstName of Object.keys(extra.days)) person(firstName);
   // Today, as migration 0016 uses the real time.
   const today = Math.floor((Date.now() / 1000 + AHEAD) / DAY) * DAY - AHEAD;
@@ -140,6 +144,17 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
     if (!hour) throw new Error(`"${time}" isn't a time like "5:30 PM" or "7:00 AM tomorrow".`);
     return today + (tomorrow ? DAY : 0) + ((Number(hour) % 12) + (half === "PM" ? 12 : 0)) * HOUR + Number(minute) * MINUTE;
   };
+  const ownStory: OwnStory = { company: COMPANY, settings: SETTINGS, expected };
+  const { live } = extra;
+  const { leftOut, due } = live ? rehearsal(live.story, ownStory, (time) => at(time) <= at(live.until)) : { leftOut: new Map<string, Why>(), due: allDue(ownStory) };
+  // The pretend Connecteam in ./worker.ts has these same people, once it's told who is left out.
+  const company = COMPANY.filter((p) => !leftOut.has(p.firstName));
+  if (live && leftOut.size) {
+    say("Left out until the next go-live, so their stories aren't tried against the waiting migrations:");
+    for (const [firstName, why] of leftOut) say(`  ${firstName}: ${WHY[why](live.until)}`);
+    say("");
+  }
+
   const start = at("9:00 AM");
   // A minute early, so the 9:00 AM cron run is the first.
   const clock = startClock(sandbox, start - MINUTE);
@@ -154,8 +169,8 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
   const scheduledShifts: Held["scheduledShifts"] = company.flatMap(({ firstName, userId, scheduled }) =>
     scheduled ? [[`1:${SCHEDULER_ID}:${scheduledShiftId(firstName)}`, { id: scheduledShiftId(firstName), startTime: at(scheduled.from), endTime: at(scheduled.to), assignedUserIds: [userId] }]] : [],
   );
-  const { status } = await sandbox.fetch(CONNECTEAM_PATH, { method: "PUT", body: JSON.stringify({ scheduledShifts }) });
-  if (status !== 200) throw new Error(`The pretend Connecteam answered ${status} to the Scheduled Shifts.`);
+  const { status } = await sandbox.fetch(CONNECTEAM_PATH, { method: "PUT", body: JSON.stringify({ scheduledShifts, leftOut: COMPANY.filter((p) => leftOut.has(p.firstName)).map((p) => p.userId) } satisfies Partial<Held>) });
+  if (status !== 200) throw new Error(`The pretend Connecteam answered ${status} to the Scheduled Shifts and who is left out.`);
 
   const steps: Step[] = extra.steps.map((step) => ({ ...step, at: at(step.at) }));
   for (const who of company) {
@@ -198,13 +213,6 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
     }
   }
 
-  const ownStory: OwnStory = { company, settings: SETTINGS, expected };
-  let due = allDue(ownStory);
-  if (extra.live) {
-    const until = at(extra.live.until);
-    due = [...dueFromLive(extra.live.story, ownStory).filter(({ gets }) => at(gets.at) <= until), ...due.filter(({ gets }) => at(gets.at) > until)];
-  }
-
   let seen = 0;
   await play(
     {
@@ -226,4 +234,6 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
       },
     },
   );
+  // Again, as whoever reads how it ended may not scroll up.
+  if (leftOut.size) say(`\nLeft out, so not tried against the waiting migrations: ${[...leftOut.keys()].join(", ")}`);
 }

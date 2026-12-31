@@ -37,7 +37,7 @@ async function liveApp(folder: string) {
 
 /**
  * Swap the app. The pretend Connecteam is inside it, so its messages,
- * submissions and Scheduled Shifts are carried over: the real one wouldn't forget. Reminder Tasks
+ * submissions, Scheduled Shifts and left-out people are carried over: the real one wouldn't forget. Reminder Tasks
  * aren't, as the sandbox has them off.
  */
 async function takeOver(sandbox: Sandbox, configPath: string): Promise<void> {
@@ -51,7 +51,7 @@ async function takeOver(sandbox: Sandbox, configPath: string): Promise<void> {
  * Webhooks after the migrations, as the company's own day ends before them. Each
  * app gets every kind: Priya's Shift is deleted and added back on the live app,
  * and Olive's on the new one. Sam's spans the go-live, with a break on each
- * side. None brings a message.
+ * side. None brings a message. Someone left out of the rehearsal does none of it.
  */
 const AROUND_IT: Record<string, Does[]> = {
   Priya: [

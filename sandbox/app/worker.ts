@@ -22,6 +22,14 @@ for (const { userId, firstName, lastName, role, left, directManager } of COMPANY
   });
 }
 
+/** Nobody's direct manager any more either. */
+const leftOut = new Set<number>();
+function leaveOut(userId: number) {
+  leftOut.add(userId);
+  connecteam.users.delete(userId);
+  for (const user of connecteam.users.values()) if (user.directManager === userId) delete user.directManager;
+}
+
 let arrival = 0;
 const app = createWorker({ fetchImpl: connecteam.fetch, now: () => arrival });
 
@@ -29,15 +37,16 @@ export default {
   ...app,
   async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
-    // For the story: every message the pretend Connecteam was asked to send, and the Compliance Form submissions and Scheduled Shifts it has.
+    // For the story: every message the pretend Connecteam was asked to send, and the Compliance Form submissions, Scheduled Shifts and left-out people it has.
     if (pathname === CONNECTEAM_PATH) {
       const { dms, posts, submissions, scheduledShifts } = connecteam;
-      if (request.method !== "PUT") return Response.json({ dms, posts, submissions, scheduledShifts: [...scheduledShifts] } satisfies Held);
+      if (request.method !== "PUT") return Response.json({ dms, posts, submissions, scheduledShifts: [...scheduledShifts], leftOut: [...leftOut] } satisfies Held);
       const held = await request.json<Partial<Held>>();
       dms.push(...(held.dms ?? []));
       posts.push(...(held.posts ?? []));
       submissions.push(...(held.submissions ?? []));
       for (const [key, shift] of held.scheduledShifts ?? []) scheduledShifts.set(key, shift);
+      for (const userId of held.leftOut ?? []) leaveOut(userId);
       return new Response();
     }
     // For the story: someone sends the Compliance Form. The app hears of it only by webhook, or by asking.
