@@ -709,7 +709,7 @@ describe("a change to a Shift at the same moment as it's joined to another acros
   });
 
   /** Deliver `change`, with the morning joining the afternoon once the Shift to change was looked up. */
-  async function racing(hook: "beforeBreak" | "beforeRemove", change: () => Promise<Response>) {
+  async function racing(hook: "beforeBreak" | "beforeSegmentDelete", change: () => Promise<Response>) {
     h[hook] = async () => {
       await segment("admin_add", "ta-1", START, ONE);
     };
@@ -738,7 +738,7 @@ describe("a change to a Shift at the same moment as it's joined to another acros
   });
 
   it("ends where the join left it when the afternoon is deleted", async () => {
-    await racing("beforeRemove", () => h.webhook(deletion({ userId: user, id: "ta-2", at: FIVE })));
+    await racing("beforeSegmentDelete", () => h.webhook(deletion({ userId: user, id: "ta-2", at: FIVE })));
     await endsAt(TWO, "2:00 pm");
   });
 });

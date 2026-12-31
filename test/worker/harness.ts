@@ -77,9 +77,9 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
           await hook();
         }
         const removes = (s: D1PreparedStatement) => /^\s*DELETE FROM shift_segments/.test((s as { statement?: string }).statement ?? "");
-        if (h.beforeRemove && statements.some(removes)) {
-          const hook = h.beforeRemove;
-          h.beforeRemove = null;
+        if (h.beforeSegmentDelete && statements.some(removes)) {
+          const hook = h.beforeSegmentDelete;
+          h.beforeSegmentDelete = null;
           await hook();
         }
         return db.batch(statements);
@@ -145,7 +145,7 @@ export function harness(settings: Partial<Record<string, string>> = {}) {
      * has looked up its Shift: for racing a fold with it (#190). Back to
      * `null` once it has run.
      */
-    beforeRemove: null as (() => Promise<void>) | null,
+    beforeSegmentDelete: null as (() => Promise<void>) | null,
 
     /** While set, any D1 statement it matches fails (#145). */
     failSql: null as RegExp | null,
