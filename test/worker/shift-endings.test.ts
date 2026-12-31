@@ -815,6 +815,199 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       expect(remindedOf().sort()).toEqual(["Shift: Tue 6 Oct, 7:02 pm – 9:12 pm", "Shift: Tue 6 Oct, 8:55 am – 5:02 pm"]);
     });
   });
+
+  describe("already reminded itself when the old one is deleted (#187)", () => {
+    const ADMIN = { userId: 20, firstName: "Ari", lastName: "Admin", userType: "manager" as const };
+    const later = { start: START + 5 * MINUTE, end: END + 10 * MINUTE };
+    const DELETED = END + HOUR;
+    const NEXT_MORNING = END + 16 * HOUR;
+    const escalations = () => h.ct.dms.filter((d) => d.userId === ADMIN.userId).map((d) => d.text.match(/Shift: .*/)?.[0]);
+
+    beforeEach(() => {
+      h.ct.addUser(ADMIN);
+    });
+
+    /** Add ta-2 during ta-1's Grace Period, credit a form to ta-1, and let ta-2's Reminder go out. */
+    async function remindedReplacement(times = later) {
+      await h.webhook(event("clock_out"));
+      await add("ta-2", times, END + 15 * MINUTE);
+      await h.webhook(formSubmission(submitted(END + 20 * MINUTE)));
+      await h.tick(END + GRACE);
+      await h.tick(times.end + GRACE);
+      expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+    }
+
+    it("takes the form credited to the old one: no Escalation", async () => {
+      await remindedReplacement();
+      await remove("ta-1", DELETED);
+      await h.tick(DELETED + MINUTE);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual([]);
+    });
+
+    it("closes its Reminder Task with that form", async () => {
+      h = harness({ REMINDER_TASK_ENABLED: "true", TASK_BOARD_ID: "board-7" });
+      h.ct.addUser(JORDAN).addUser(ADMIN).addForm(FORM_ID, "Daily Safety Checklist");
+      await remindedReplacement();
+      await remove("ta-1", DELETED);
+      await h.tick(DELETED + MINUTE);
+      expect([...h.ct.tasks.values()].map((t) => t.status)).toEqual(["completed"]);
+    });
+
+    it("with no form sent, still gets one Escalation", async () => {
+      await h.webhook(event("clock_out"));
+      await add("ta-2", later, END + 15 * MINUTE);
+      await h.tick(END + GRACE);
+      await h.tick(later.end + GRACE);
+      await remove("ta-1", DELETED);
+      await h.tick(NEXT_MORNING);
+      await h.tick(NEXT_MORNING + HOUR);
+      expect(escalations()).toHaveLength(1);
+    });
+
+    it.each([
+      ["overlapping it by a few minutes", { start: END - 5 * MINUTE, end: END + 2 * HOUR }, "Shift: Tue 6 Oct, 4:57 pm – 7:02 pm"],
+      ["after it", { start: END + 5 * MINUTE, end: END + 2 * HOUR }, "Shift: Tue 6 Oct, 5:07 pm – 7:02 pm"],
+    ])("a different Shift the same day, %s, doesn't take the form", async (_, times, line) => {
+      await remindedReplacement(times);
+      await remove("ta-1", times.end + HOUR);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual([line]);
+    });
+
+    it("a different Shift with a break, whose short first part falls within the old one, doesn't take the form", async () => {
+      const supper = { start: END + 3 * MINUTE, end: END + 33 * MINUTE };
+      const end = END + 5 * HOUR;
+      await h.webhook(event("clock_out"));
+      await h.webhook(event("clock_out", { id: "ta-eve-1", start: END - 5 * MINUTE, end: supper.start }));
+      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...supper }));
+      await h.webhook(formSubmission(submitted(END + 10 * MINUTE)));
+      await h.webhook(event("clock_out", { id: "ta-eve-2", start: supper.end, end }));
+      await h.tick(end + GRACE);
+      await remove("ta-1", end + HOUR);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual(["Shift: Tue 6 Oct, 4:57 pm – 10:02 pm"]);
+    });
+
+    it("a different Shift reminded while still clocked in doesn't take the form", async () => {
+      const evening = { start: END - 4 * MINUTE, end: END + 2 * HOUR };
+      const schedulerShiftId = "6a4765acf53a91b0ea084fb4:74692f68-51e8-4e4e-a8c8-cd4ac8918446";
+      h.ct.addScheduler(10).addScheduledShift({ schedulerId: 10, id: schedulerShiftId, ...evening, userId: JORDAN.userId });
+      await h.webhook(event("clock_out"));
+      await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-evening", start: evening.start, schedulerShiftId }));
+      await h.webhook(formSubmission(submitted(END + 10 * MINUTE)));
+      await h.tick(END + GRACE);
+      await h.tick(evening.end);
+      await h.tick(evening.end + GRACE);
+      expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+      await remove("ta-1", evening.end + HOUR);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toHaveLength(1);
+    });
+
+    it("a different Shift, in hours the old one no longer covers since an edit, doesn't take the form", async () => {
+      const morning = { start: START - 5 * MINUTE, end: START + 3 * HOUR };
+      await h.webhook(event("clock_out"));
+      await add("ta-morning", morning, END + MINUTE);
+      await h.webhook(formSubmission(submitted(END + 5 * MINUTE)));
+      await h.tick(END + GRACE);
+      await h.webhook({ ...event("admin_edit", { start: START + 4 * HOUR }), eventTimestamp: DELETED });
+      await remove("ta-1", DELETED + MINUTE);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual(["Shift: Tue 6 Oct, 8:55 am – 12:00 pm"]);
+    });
+
+    it("keeps its Escalation when the delete is older than the old one's last edit, so ignored", async () => {
+      await remindedReplacement();
+      await h.webhook({ ...event("admin_edit"), eventTimestamp: DELETED });
+      await h.webhook(deletion({ userId: JORDAN.userId, id: "ta-1", at: DELETED - MINUTE }), { at: DELETED + MINUTE });
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toHaveLength(1);
+    });
+
+    it.each([
+      ["ta-am", "ta-pm"],
+      ["ta-pm", "ta-am"],
+    ])("takes the form of two parts around a break, %s deleted first", async (first, second) => {
+      const lunch = { start: START + 3.5 * HOUR, end: START + 4.5 * HOUR };
+      await h.webhook(event("clock_out", { id: "ta-am", start: START, end: lunch.start }));
+      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...lunch }));
+      await h.webhook(event("clock_out", { id: "ta-pm", start: lunch.end, end: END }));
+      await add("ta-2", later, END + 15 * MINUTE);
+      await h.webhook(formSubmission(submitted(END + 20 * MINUTE)));
+      await h.tick(later.end + GRACE);
+      expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+      await remove(first, DELETED);
+      await remove(second, DELETED);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual([]);
+    });
+
+    it("doesn't take the form of a Shift that still has a part left", async () => {
+      const lunch = { start: START + 3.5 * HOUR, end: START + 4.5 * HOUR };
+      await h.webhook(event("clock_out", { id: "ta-am", start: START, end: lunch.start }));
+      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...lunch }));
+      await h.webhook(event("clock_out", { id: "ta-pm", start: lunch.end, end: END }));
+      await add("ta-2", { start: later.start, end: lunch.start - 10 * MINUTE }, END + 5 * MINUTE);
+      await h.webhook(formSubmission(submitted(START + MINUTE)));
+      await h.tick(END + GRACE);
+      await remove("ta-am", DELETED);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual(["Shift: Tue 6 Oct, 9:05 am – 12:20 pm"]);
+    });
+
+    it("a different Shift, in hours the old one no longer covers since it was replaced once already, doesn't take the form", async () => {
+      await h.webhook(event("clock_out"));
+      await add("ta-morning", { start: START - 5 * MINUTE, end: START + 3 * HOUR }, END + MINUTE);
+      await h.webhook(formSubmission(submitted(END + 5 * MINUTE)));
+      await h.tick(END + GRACE);
+      await add("ta-2", { start: START + 4 * HOUR, end: END + 10 * MINUTE }, DELETED);
+      await remove("ta-1", DELETED + MINUTE);
+      await remove("ta-2", DELETED + 2 * MINUTE);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual(["Shift: Tue 6 Oct, 8:55 am – 12:00 pm"]);
+    });
+
+    it("takes the form of one treated as ending at its planned end, never clocked out of", async () => {
+      const schedulerShiftId = "6a4765acf53a91b0ea084fb4:74692f68-51e8-4e4e-a8c8-cd4ac8918446";
+      h.ct.addScheduler(10).addScheduledShift({ schedulerId: 10, id: schedulerShiftId, start: START, end: END, userId: JORDAN.userId });
+      await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-1", start: START, schedulerShiftId }));
+      await h.tick(START + MINUTE);
+      await h.tick(END);
+      await add("ta-2", later, END + 15 * MINUTE);
+      await h.webhook(formSubmission(submitted(END + 20 * MINUTE)));
+      await h.tick(later.end + GRACE);
+      expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+      await remove("ta-1", DELETED);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual([]);
+    });
+
+    it("counts the form once: sent again, it doesn't close another Missed Form", async () => {
+      const evening = { start: END + 2 * HOUR, end: END + 3 * HOUR };
+      await remindedReplacement();
+      await remove("ta-1", DELETED);
+      await add("ta-evening", evening, evening.end);
+      await h.tick(evening.end + GRACE);
+      await h.webhook(formSubmission(submitted(END + 20 * MINUTE)), { at: evening.end + HOUR });
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual(["Shift: Tue 6 Oct, 7:02 pm – 8:02 pm"]);
+    });
+
+    it("isn't reminded or escalated when the delete arrives while its Reminder is being sent", async () => {
+      await h.webhook(event("clock_out"));
+      await add("ta-2", later, END + 15 * MINUTE);
+      await h.webhook(formSubmission(submitted(END + 20 * MINUTE)));
+      const stall = h.ct.stallNext("POST", "/chat/");
+      const check = h.tick(later.end + GRACE);
+      await stall.reached;
+      await remove("ta-1", later.end + GRACE);
+      stall.release(null);
+      await check;
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual([]);
+    });
+  });
 });
 
 describe("a deleted Shift", () => {

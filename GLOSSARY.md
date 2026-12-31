@@ -81,6 +81,7 @@ _Avoid_: admin channel
 - A **Shift** deleted, then restored after its **Grace Period**, is a **Missed Form** only if nothing was submitted by the time it was restored either. A submission made in between is credited to it last, as to an outstanding Missed Form
 - A deleted **Shift** restored as a new record is still the same Shift even with corrected times, if at least half of the new record falls within one of its finished **Shift Segments**. So is one that arrives before the delete, and one mostly within a Shift already checked
 - Every user who clocks in is covered; there is no narrowing by group or time clock
+- When a **Shift** is deleted and its replacement was already checked on its own, a submission credited to the deleted one counts for the replacement instead, if that still needs one
 - A **Shift** first known of more than 24 hours after it ended (e.g. one an **Admin** adds for a past day) is not checked: no **Reminder**, no **Escalation**. A Shift with breaks is first known when any part of it is, and ends when its last part does. Once too late to check, it stays so unless a later end arrives within 24 hours of when it was first known
 - Editing a **Shift** already checked (new times, or a break added that splits it into new **Shift Segments**) does not start a second check
 - A finished **Shift** is forgotten 90 days after it ended (or after a submission was credited to it, if later); a submission made after that can't be credited to it

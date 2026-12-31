@@ -148,6 +148,12 @@ const FINISHED = "'submitted', 'escalated', 'too_late'";
 /** The statuses of a Shift that still needs a form. */
 const NEEDS_FORM = "'open', 'grace', 'reminded', 'escalated'";
 
+/** What an `UPDATE shifts` sets once a submission counts for the Shift: nothing more is due. */
+const SUBMITTED = "status = 'submitted', due_at = NULL, lease_until = NULL, attempts = 0, failing_since = NULL, held = 0";
+
+/** Marks a submission's id while its credit moves, as no two Shifts may hold the same one. Never seen outside its batch. */
+const MOVING = "moving:";
+
 /** Open Reminder Tasks are re-checked this often after the Escalation. */
 export const TASK_RECHECK_SECONDS = 60 * 60;
 
@@ -647,6 +653,56 @@ export class WorkList {
   }
 
   /**
+   * A Shift's last segment is about to be deleted: a form credited to it counts
+   * for its replacement instead, if that still needs one (#187). Which Shift
+   * that is, is in ADR-0001. Part of the delete's own batch, so no edit or
+   * credit can land in between.
+   */
+  #moveCredit(shiftId: string, d: RecordDelete, now: number): D1PreparedStatement[] {
+    const moving = `user_id = (SELECT user_id FROM shifts WHERE id = ?1) AND credited_submission_id LIKE '${MOVING}%'`;
+    return [
+      this.db
+        .prepare(
+          `UPDATE shifts SET ${SUBMITTED}, credited_submission_id = '${MOVING}' || f.submission, credited_at = f.credited_at
+           FROM (
+             SELECT other.id, old.credited_submission_id AS submission, old.credited_at
+             FROM shifts old
+             JOIN (SELECT MIN(start_at) AS start_at, MAX(end_at) AS end_at FROM (
+                     SELECT ss.start_at, COALESCE(ss.end_at, s.end_at) AS end_at
+                     FROM shift_segments ss JOIN shifts s ON s.id = ss.shift_id WHERE ss.shift_id = ?1
+                     UNION ALL
+                     SELECT start_at, end_at FROM deleted_segments WHERE shift_id = ?1 AND taken_by IS NULL)) covered
+             JOIN shifts other ON other.user_id = old.user_id AND other.status IN (${NEEDS_FORM})
+               AND other.deleted_at IS NULL AND other.credited_submission_id IS NULL
+             JOIN (SELECT ss.shift_id, MIN(ss.start_at) AS start_at, MAX(ss.end_at) AS end_at
+                   FROM shifts s JOIN shift_segments ss ON ss.shift_id = s.id
+                   WHERE s.user_id = (SELECT user_id FROM shifts WHERE id = ?1)
+                   GROUP BY ss.shift_id HAVING COUNT(*) = COUNT(ss.end_at)) worked ON worked.shift_id = other.id
+             WHERE old.id = ?1 AND old.credited_submission_id IS NOT NULL
+               AND EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ?2 AND ${NOT_EDITED_SINCE("?3")})
+               AND NOT EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ?1 AND time_activity_id != ?2)
+               AND ${MOSTLY_WITHIN("worked.start_at", "worked.end_at", "covered")}
+             ORDER BY ${OVERLAP("worked.start_at", "worked.end_at", "covered")} DESC LIMIT 1
+           ) AS f
+           WHERE shifts.id = f.id`,
+        )
+        .bind(shiftId, d.timeActivityId, d.eventAt),
+      this.db
+        .prepare(`UPDATE shifts SET credited_submission_id = NULL WHERE id = ?1 AND EXISTS (SELECT 1 FROM shifts WHERE ${moving})`)
+        .bind(shiftId),
+      this.db
+        .prepare(
+          `UPDATE reminder_tasks SET due_at = ?2
+           WHERE state IN (${TASK_ACTIVE}) AND shift_id IN (SELECT id FROM shifts WHERE ${moving})`,
+        )
+        .bind(shiftId, now),
+      this.db
+        .prepare(`UPDATE shifts SET credited_submission_id = substr(credited_submission_id, ${MOVING.length + 1}) WHERE ${moving}`)
+        .bind(shiftId),
+    ];
+  }
+
+  /**
    * A Shift no check was made for takes its times from its segments and breaks
    * (ADR-0001): it starts at its first clock-in, and it ends
    *  - never while a segment is open, or while a break it ran into is open;
@@ -714,7 +770,8 @@ export class WorkList {
    * A finished segment's times are kept, to recognise it if it's restored as
    * another record (#164). If that record is in the Shift already, having
    * arrived first, the segment's place is taken. If it became a Shift of its
-   * own, it's folded in first ({@link #foldReplacement}, #167).
+   * own, it's folded in first ({@link #foldReplacement}, #167), or if it was
+   * checked by then, takes the Shift's form ({@link #moveCredit}, #187).
    */
   async deleteSegment(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     const now = opts.now;
@@ -726,6 +783,7 @@ export class WorkList {
       .first<{ shift_id: string }>();
     if (!known) return;
     await this.db.batch([
+      ...this.#moveCredit(known.shift_id, d, now),
       this.db
         .prepare(
           `INSERT OR REPLACE INTO deleted_segments (time_activity_id, shift_id, start_at, end_at, taken_by)
@@ -924,8 +982,7 @@ export class WorkList {
     const [r] = await this.db.batch([
       this.db
         .prepare(
-          `UPDATE shifts SET status = 'submitted', due_at = NULL, lease_until = NULL, credited_submission_id = ?1, credited_at = ?3,
-             attempts = 0, failing_since = NULL, held = 0
+          `UPDATE shifts SET ${SUBMITTED}, credited_submission_id = ?1, credited_at = ?3
            WHERE id = ?2 AND status IN (${NEEDS_FORM}) AND deleted_at IS NULL AND credited_submission_id IS NULL
              AND NOT EXISTS (SELECT 1 FROM shifts WHERE credited_submission_id = ?1)`,
         )
