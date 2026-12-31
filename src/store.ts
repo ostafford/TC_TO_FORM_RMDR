@@ -136,7 +136,7 @@ const STILL_ITS_SHIFT = (shiftId: string, id: string) =>
   `((${shiftId} = ${id} OR EXISTS (SELECT 1 FROM shifts WHERE id = ${shiftId}))
     AND NOT EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ${id} AND shift_id != ${shiftId}))`;
 
-/** How many times a Shift Segment's Shift is looked up again: each means another delivery changed it meanwhile (#173). */
+/** How many times a Shift Segment's Shift, or its replacement, is looked up again: each means another delivery changed it meanwhile (#173, #195). */
 const MAX_LOOKUPS = 10;
 
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
@@ -592,13 +592,13 @@ export class WorkList {
     }
   }
 
-  /** Fold a {@link FOLDABLE} Shift into another of the user's: its segments move there, and its row goes. One atomic batch. With `replacing`, only if that delete still applies and the folded Shift still has those times. */
+  /** Fold a {@link FOLDABLE} Shift into another of the user's: its segments move there, and its row goes. One atomic batch. With `replacing`, only if that delete still applies and the folded Shift still has those times. `false` when it wasn't folded. */
   async #fold(
     pair: { keep: string; fold: string },
     graceSeconds: number,
     now: number,
     replacing?: { deleted: RecordDelete; start: number; end: number },
-  ): Promise<void> {
+  ): Promise<boolean> {
     // Each statement checks again: a cron run may have claimed the Reminder since, or a newer edit outdated the delete or moved the folded Shift.
     const still = `${FOLDABLE("?2")}
       AND (?3 IS NULL OR (
@@ -606,7 +606,7 @@ export class WorkList {
         AND EXISTS (SELECT 1 FROM shifts WHERE id = ?2 AND start_at = ?5 AND end_at = ?6)))`;
     const { deleted, start, end } = replacing ?? {};
     const values = [pair.keep, pair.fold, deleted?.timeActivityId ?? null, deleted?.eventAt ?? null, start ?? null, end ?? null];
-    await this.db.batch([
+    const [, , , folded] = await this.db.batch([
       this.db.prepare(`UPDATE shift_segments SET shift_id = ?1 WHERE shift_id = ?2 AND ${still}`).bind(...values),
       this.db.prepare(`UPDATE deleted_segments SET shift_id = ?1 WHERE shift_id = ?2 AND ${still}`).bind(...values),
       // The folded Shift may carry what the kept one lacks: the Scheduled
@@ -628,6 +628,7 @@ export class WorkList {
       this.db.prepare(`DELETE FROM shifts WHERE id = ?2 AND ${still}`).bind(...values),
       ...this.#refreshTimes(pair.keep, graceSeconds, now),
     ]);
+    return folded!.meta.changes > 0;
   }
 
   /**
@@ -641,6 +642,14 @@ export class WorkList {
    * Connecteam's retry of a delete that failed here finds the segment again.
    */
   async #foldReplacement(d: RecordDelete, graceSeconds: number, now: number): Promise<void> {
+    for (let i = 0; !(await this.#tryFoldReplacement(d, graceSeconds, now)); i++) {
+      // Failing the delivery makes Connecteam send it again.
+      if (i === MAX_LOOKUPS) throw new Error("a deleted Shift Segment's replacement kept changing while it was folded in");
+    }
+  }
+
+  /** Look up a deleted segment's replacement and fold it in, if there is one. `false` when it changed in between. */
+  async #tryFoldReplacement(d: RecordDelete, graceSeconds: number, now: number): Promise<boolean> {
     const pair = await this.db
       .prepare(
         `SELECT gone.shift_id AS keep, other.id AS fold, other.start_at AS start, other.end_at AS end
@@ -659,7 +668,7 @@ export class WorkList {
       )
       .bind(d.timeActivityId, d.eventAt)
       .first<{ keep: string; fold: string; start: number; end: number }>();
-    if (pair) await this.#fold(pair, graceSeconds, now, { deleted: d, start: pair.start, end: pair.end });
+    return !pair || this.#fold(pair, graceSeconds, now, { deleted: d, start: pair.start, end: pair.end });
   }
 
   /**

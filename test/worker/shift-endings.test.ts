@@ -800,6 +800,20 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm", "Shift: Tue 6 Oct, 8:55 am – 5:12 pm"]);
     });
 
+    it("isn't reminded again when an edit to it is handled at the same moment as the delete", async () => {
+      await h.webhook(event("clock_out"));
+      await add("ta-2", later, END + 15 * MINUTE);
+      await h.tick(END + GRACE);
+      const edited = { ...later, end: later.end + 5 * MINUTE };
+      h.beforeFold = async () => {
+        await h.webhook({ ...event("admin_edit", { id: "ta-2", ...edited }), eventTimestamp: END + GRACE + MINUTE });
+      };
+      await remove("ta-1", END + GRACE + MINUTE);
+      expect(h.beforeFold).toBeNull();
+      await h.tick(edited.end + GRACE);
+      expect(h.ct.dms).toHaveLength(1);
+    });
+
     it("leaves a different Shift, overlapping it by a few minutes, its own check", async () => {
       await h.webhook(event("clock_out"));
       await add("ta-other", { start: END - 5 * MINUTE, end: END + 2 * HOUR }, END + 10 * MINUTE);
