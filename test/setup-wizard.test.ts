@@ -12,6 +12,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, chmodSync
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseDevVars } from "../scripts/lib/deploy-config.js";
 import { BASH } from "./bash.js";
@@ -176,10 +177,18 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
+/** Type `input`. A wizard that exits before reading it all isn't a failure (#193); any other error goes to `fail`. */
+function typeInto(stdin: Writable, input: string, fail: (error: Error) => void): void {
+  stdin.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE") fail(error);
+  });
+  stdin.write(input);
+}
+
 function run(args: string[], input = "", envFile?: string, extraEnv: Record<string, string> = {}): Promise<{ code: number; out: string }> {
   // A key in the shell running the tests would stand in for the one in .dev.vars.
   const { CT_API_KEY: _, ...parent } = process.env;
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(BASH, [SCRIPT, ...args], {
       cwd: root,
       env: {
@@ -197,7 +206,8 @@ function run(args: string[], input = "", envFile?: string, extraEnv: Record<stri
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (out += d));
     child.on("close", (code) => resolve({ code: code ?? -1, out }));
-    child.stdin.end(input);
+    typeInto(child.stdin, input, reject);
+    child.stdin.end();
   });
 }
 
@@ -207,7 +217,7 @@ function run(args: string[], input = "", envFile?: string, extraEnv: Record<stri
  */
 function interrupt(args: string[], input: string, at: string, envFile: string, extraEnv: Record<string, string>): Promise<{ code: number | null; out: string }> {
   const { CT_API_KEY: _, ...parent } = process.env;
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(BASH, [SCRIPT, ...args], {
       cwd: root,
       env: { ...parent, NO_COLOR: "1", WIZARD_NO_BROWSER: "1", WIZARD_LOG: "off", WIZARD_DETAILS: join(tmpdir(), "wizard-test-wrangler.log"), CT_API_BASE: base, WIZARD_ENV_FILE: envFile, ...extraEnv },
@@ -224,7 +234,7 @@ function interrupt(args: string[], input: string, at: string, envFile: string, e
     child.stdout.on("data", seen);
     child.stderr.on("data", seen);
     child.on("close", (code) => resolve({ code, out }));
-    child.stdin.write(input);
+    typeInto(child.stdin, input, reject);
   });
 }
 
@@ -239,6 +249,34 @@ function envWithKey(extra = ""): string {
 const saved = (env: string) => parseDevVars(readFileSync(env, "utf8"));
 /** The output with line wrapping undone, for text the wizard wraps. */
 const flat = (out: string) => out.replace(/\s+/g, " ");
+
+describe("typing into a wizard that has already exited (#193)", () => {
+  // More than the pipe holds, so some is still unwritten when the wizard exits.
+  const tooMuch = "x".repeat(4_000_000);
+
+  it("still gives the exit code and output", async () => {
+    const r = await run(["--step", "nope"], tooMuch);
+    expect(r.code).toBe(2);
+    expect(r.out).toContain("unknown step: nope");
+  });
+
+  it("still gives them when the test meant to press Ctrl-C", async () => {
+    const r = await interrupt(["--step", "nope"], tooMuch, "never shown", tempEnv(), {});
+    expect(r.code).toBe(2);
+    expect(r.out).toContain("unknown step: nope");
+  });
+
+  it("fails on any other error while typing", async () => {
+    const typed = (code: string) =>
+      new Promise((resolve, reject) => {
+        const stdin = new Writable({ write: (_chunk, _encoding, done) => done(Object.assign(new Error(code), { code })) });
+        typeInto(stdin, "y\n", reject);
+        stdin.on("close", () => resolve("ignored"));
+      });
+    await expect(typed("EIO")).rejects.toThrow("EIO");
+    await expect(typed("EPIPE")).resolves.toBe("ignored");
+  });
+});
 
 describe("the setup wizard's entry points", () => {
   it("--help lists every step --step can rerun", async () => {
