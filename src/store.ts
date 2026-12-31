@@ -684,6 +684,8 @@ export class WorkList {
   #moveCredit(shiftId: string, d: RecordDelete, now: number): D1PreparedStatement[] {
     const moving = `user_id = (SELECT user_id FROM shifts WHERE id = ?1) AND credited_submission_id LIKE '${MOVING}%'`;
     const replacesOpen = `(old.end_at IS NULL AND ${REPLACES_OPEN("worked", "gone", "covered.start_at", "old.credited_sent_at")})`;
+    // On a break begun after the old Shift's last clock-out, its own row has the end it was given, `NULL` for none: no match (#198).
+    const workedEnd = `IIF(later.time_activity_id IS NULL, worked.end_at, MAX(worked.end_at, other.end_at))`;
     return [
       this.db
         .prepare(
@@ -703,12 +705,13 @@ export class WorkList {
                    FROM shifts s JOIN shift_segments ss ON ss.shift_id = s.id
                    WHERE s.user_id = (SELECT user_id FROM shifts WHERE id = ?1)
                    GROUP BY ss.shift_id HAVING COUNT(*) = COUNT(ss.end_at)) worked ON worked.shift_id = other.id
+             LEFT JOIN manual_breaks later ON later.user_id = old.user_id AND later.start_at = worked.end_at AND later.start_at > covered.end_at
              WHERE old.id = ?1 AND old.credited_submission_id IS NOT NULL
                AND EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ?2 AND ${NOT_EDITED_SINCE("?3")})
                -- Another part keeps the form here, unless it's one from before a segment never clocked out of.
                AND NOT EXISTS (SELECT 1 FROM shift_segments part WHERE part.shift_id = ?1 AND part.time_activity_id != ?2
                  AND NOT (gone.end_at IS NULL AND part.end_at IS NOT NULL AND part.end_at <= gone.start_at AND worked.end_at > gone.start_at))
-               AND (${replacesOpen} OR ${MOSTLY_WITHIN("worked.start_at", "worked.end_at", "covered")})
+               AND (${replacesOpen} OR ${MOSTLY_WITHIN("worked.start_at", workedEnd, "covered")})
              ORDER BY IIF(${replacesOpen}, MAX(worked.start_at - gone.start_at, 0), NULL) NULLS LAST,
                ${OVERLAP("worked.start_at", "worked.end_at", "covered")} DESC LIMIT 1
            ) AS f
