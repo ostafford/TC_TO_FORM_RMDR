@@ -875,6 +875,36 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       expect(escalations()).toEqual([line]);
     });
 
+    it("a different Shift with a break, whose short first part falls within the old one, doesn't take the form", async () => {
+      const supper = { start: END + 3 * MINUTE, end: END + 33 * MINUTE };
+      const end = END + 5 * HOUR;
+      await h.webhook(event("clock_out"));
+      await h.webhook(event("clock_out", { id: "ta-eve-1", start: END - 5 * MINUTE, end: supper.start }));
+      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...supper }));
+      await h.webhook(formSubmission(submitted(END + 10 * MINUTE)));
+      await h.webhook(event("clock_out", { id: "ta-eve-2", start: supper.end, end }));
+      await h.tick(end + GRACE);
+      await remove("ta-1", end + HOUR);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toEqual(["Shift: Tue 6 Oct, 4:57 pm – 10:02 pm"]);
+    });
+
+    it("a different Shift reminded while still clocked in doesn't take the form", async () => {
+      const evening = { start: END - 4 * MINUTE, end: END + 2 * HOUR };
+      const schedulerShiftId = "6a4765acf53a91b0ea084fb4:74692f68-51e8-4e4e-a8c8-cd4ac8918446";
+      h.ct.addScheduler(10).addScheduledShift({ schedulerId: 10, id: schedulerShiftId, ...evening, userId: JORDAN.userId });
+      await h.webhook(event("clock_out"));
+      await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-evening", start: evening.start, schedulerShiftId }));
+      await h.webhook(formSubmission(submitted(END + 10 * MINUTE)));
+      await h.tick(END + GRACE);
+      await h.tick(evening.end);
+      await h.tick(evening.end + GRACE);
+      expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+      await remove("ta-1", evening.end + HOUR);
+      await h.tick(NEXT_MORNING);
+      expect(escalations()).toHaveLength(1);
+    });
+
     it("a different Shift, in hours the old one no longer covers since an edit, doesn't take the form", async () => {
       const morning = { start: START - 5 * MINUTE, end: START + 3 * HOUR };
       await h.webhook(event("clock_out"));

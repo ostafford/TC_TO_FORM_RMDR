@@ -654,11 +654,9 @@ export class WorkList {
 
   /**
    * A Shift's last segment is about to be deleted: a form credited to it counts
-   * for its replacement instead, if that still needs one (#187). The
-   * replacement is the user's Shift that overlaps it most, by at least half of
-   * one finished segment (ADR-0001). The Shift covers its deleted segments too,
-   * except those another record took the place of. Part of the delete's own
-   * batch, so no edit or credit can land in between.
+   * for its replacement instead, if that still needs one (#187). Which Shift
+   * that is, is in ADR-0001. Part of the delete's own batch, so no edit or
+   * credit can land in between.
    */
   #moveCredit(shiftId: string, d: RecordDelete, now: number): D1PreparedStatement[] {
     const moving = `user_id = (SELECT user_id FROM shifts WHERE id = ?1) AND credited_submission_id LIKE '${MOVING}%'`;
@@ -676,12 +674,15 @@ export class WorkList {
                      SELECT start_at, end_at FROM deleted_segments WHERE shift_id = ?1 AND taken_by IS NULL)) covered
              JOIN shifts other ON other.user_id = old.user_id AND other.status IN (${NEEDS_FORM})
                AND other.deleted_at IS NULL AND other.credited_submission_id IS NULL
-             JOIN shift_segments o ON o.shift_id = other.id AND o.end_at IS NOT NULL
+             JOIN (SELECT ss.shift_id, MIN(ss.start_at) AS start_at, MAX(ss.end_at) AS end_at
+                   FROM shifts s JOIN shift_segments ss ON ss.shift_id = s.id
+                   WHERE s.user_id = (SELECT user_id FROM shifts WHERE id = ?1)
+                   GROUP BY ss.shift_id HAVING COUNT(*) = COUNT(ss.end_at)) worked ON worked.shift_id = other.id
              WHERE old.id = ?1 AND old.credited_submission_id IS NOT NULL
                AND EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ?2 AND ${NOT_EDITED_SINCE("?3")})
                AND NOT EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ?1 AND time_activity_id != ?2)
-               AND ${SEGMENT_MOSTLY_WITHIN("o", "covered")}
-             ORDER BY ${OVERLAP("o.start_at", "o.end_at", "covered")} DESC LIMIT 1
+               AND ${MOSTLY_WITHIN("worked.start_at", "worked.end_at", "covered")}
+             ORDER BY ${OVERLAP("worked.start_at", "worked.end_at", "covered")} DESC LIMIT 1
            ) AS f
            WHERE shifts.id = f.id`,
         )
