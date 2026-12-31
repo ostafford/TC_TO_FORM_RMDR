@@ -668,3 +668,77 @@ describe("a Shift that goes at the same moment as another is joined to it across
     expect(await remindedOf()).toEqual(["Shift: Tue 6 Oct, 12:25 pm – 5:02 pm"]);
   });
 });
+
+describe("a break handled at the same moment as the clock-out before it (#190)", () => {
+  const clockOut = () => segment("clock_out", "ta-1", START, LUNCH);
+  const breakStart = () => brk("clock_in", "br-1", LUNCH);
+
+  beforeEach(async () => {
+    await segment("clock_in", "ta-1", START);
+  });
+
+  it.each([
+    { landing: "the clock-out", hook: "beforeBreak", during: breakStart, lands: clockOut },
+    { landing: "the break", hook: "beforeRecord", during: clockOut, lands: breakStart },
+  ] as const)("sends no Reminder during the break when $landing lands during the other", async ({ hook, during, lands }) => {
+    h[hook] = async () => {
+      await lands();
+    };
+    expect((await during()).status).toBe(200);
+    expect(h[hook]).toBeNull();
+    await h.tick(LUNCH + GRACE);
+    expect(h.ct.calls).toEqual([]);
+
+    await resume(LUNCH, BACK);
+    await segment("clock_out", "ta-2", BACK, END);
+    await h.tick(END + GRACE);
+    expect(h.ct.dms.map((d) => /Shift: .*/.exec(d.text)?.[0])).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:02 pm"]);
+  });
+});
+
+describe("a change to a Shift at the same moment as it's joined to another across a break (#190)", () => {
+  const ONE = syd(13);
+  const TWO = syd(14);
+  const FIVE = syd(17);
+  const TEA_OVER = syd(17, 15);
+  const tea = () => brk("admin_add", "br-2", FIVE, TEA_OVER);
+
+  beforeEach(async () => {
+    await brk("admin_add", "br-1", ONE, TWO);
+    await segment("admin_add", "ta-2", TWO, FIVE);
+  });
+
+  /** Deliver `change`, with the morning joining the afternoon once the Shift to change was looked up. */
+  async function racing(hook: "beforeBreak" | "beforeSegmentDelete", change: () => Promise<Response>) {
+    h[hook] = async () => {
+      await segment("admin_add", "ta-1", START, ONE);
+    };
+    expect((await change()).status).toBe(200);
+    expect(h[hook]).toBeNull();
+  }
+
+  /** One Reminder, once the Grace Period from `end` is over, for a Shift from 9:00 am to then. */
+  async function endsAt(end: number, shown: string) {
+    await h.tick(end + GRACE - MINUTE);
+    expect(h.ct.dms).toEqual([]);
+    await h.tick(end + GRACE);
+    await h.tick(TEA_OVER + GRACE);
+    expect(h.ct.dms.map((d) => /Shift: .*/.exec(d.text)?.[0])).toEqual([`Shift: Tue 6 Oct, 9:00 am – ${shown}`]);
+  }
+
+  it("ends at the end of a break added after it", async () => {
+    await racing("beforeBreak", tea);
+    await endsAt(TEA_OVER, "5:15 pm");
+  });
+
+  it("ends at its last clock-out when the break after it is deleted", async () => {
+    await tea();
+    await racing("beforeBreak", () => h.webhook({ ...deletion({ userId: user, id: "br-2", at: TEA_OVER }), activityType: "manual_break" }));
+    await endsAt(FIVE, "5:00 pm");
+  });
+
+  it("ends where the join left it when the afternoon is deleted", async () => {
+    await racing("beforeSegmentDelete", () => h.webhook(deletion({ userId: user, id: "ta-2", at: FIVE })));
+    await endsAt(TWO, "2:00 pm");
+  });
+});

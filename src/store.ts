@@ -136,7 +136,12 @@ const STILL_ITS_SHIFT = (shiftId: string, id: string) =>
   `((${shiftId} = ${id} OR EXISTS (SELECT 1 FROM shifts WHERE id = ${shiftId}))
     AND NOT EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ${id} AND shift_id != ${shiftId}))`;
 
-/** How many times a Shift Segment's Shift, or its replacement, is looked up again: each means another delivery changed it meanwhile (#173, #195). */
+/** The user's Shift with a segment ending exactly at `at`, or `NULL`. `userId` and `at` are parameters. */
+const SHIFT_ENDING_AT = (userId: string, at: string) =>
+  `(SELECT ending.shift_id FROM shift_segments ending JOIN shifts owner ON owner.id = ending.shift_id
+    WHERE owner.user_id = ${userId} AND ending.end_at = ${at} LIMIT 1)`;
+
+/** How many times a Shift Segment's Shift, or its replacement, is looked up again: each means another delivery changed it meanwhile (#173, #190, #195). */
 const MAX_LOOKUPS = 10;
 
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
@@ -489,7 +494,6 @@ export class WorkList {
    */
   async recordBreak(w: BreakWrite, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     const a = w.activity;
-    const from = await this.#shiftEndingAt(w.userId, a.start.timestamp);
     const graceSeconds = opts.gracePeriodMinutes * 60;
     await this.db.batch([
       this.db
@@ -502,7 +506,7 @@ export class WorkList {
            WHERE ${NOT_OLDER("manual_breaks")}`,
         )
         .bind(a.id, w.userId, a.start.timestamp, a.end?.timestamp ?? null, w.eventAt ?? null),
-      ...(from ? this.#refreshTimes(from, graceSeconds, opts.now) : []),
+      ...this.#refreshTimes({ userId: w.userId, endingAt: a.start.timestamp }, graceSeconds, opts.now),
     ]);
     await this.#joinAcrossBreaks(w.userId, graceSeconds, opts.now);
   }
@@ -519,12 +523,11 @@ export class WorkList {
       .prepare("SELECT user_id, start_at FROM manual_breaks WHERE time_activity_id = ?")
       .bind(d.timeActivityId)
       .first<{ user_id: number; start_at: number }>();
-    const from = known ? await this.#shiftEndingAt(known.user_id, known.start_at) : null;
     await this.db.batch([
       this.db
         .prepare(`DELETE FROM manual_breaks WHERE time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")}`)
         .bind(d.timeActivityId, d.eventAt),
-      ...(from ? this.#refreshTimes(from, opts.gracePeriodMinutes * 60, opts.now) : []),
+      ...(known ? this.#refreshTimes({ userId: known.user_id, endingAt: known.start_at }, opts.gracePeriodMinutes * 60, opts.now) : []),
     ]);
   }
 
@@ -545,18 +548,6 @@ export class WorkList {
       )
       .bind(d.timeActivityId, d.eventAt)
       .run();
-  }
-
-  /** The user's Shift with a segment ending exactly at `at`, or `null`. */
-  async #shiftEndingAt(userId: number, at: number): Promise<string | null> {
-    const r = await this.db
-      .prepare(
-        `SELECT ss.shift_id FROM shift_segments ss JOIN shifts s ON s.id = ss.shift_id
-         WHERE s.user_id = ? AND ss.end_at = ? LIMIT 1`,
-      )
-      .bind(userId, at)
-      .first<{ shift_id: string }>();
-    return r?.shift_id ?? null;
   }
 
   /**
@@ -734,20 +725,28 @@ export class WorkList {
    * planned end is due to be checked (#24); without one, nothing is due.
    * A Shift treated as ended at its planned end stays so while it's open; a
    * real end takes over.
+   *
+   * A break's Shift is given by where the break starts, and found by the
+   * statements themselves: a clock-out saved, or a Shift folded away, since an
+   * earlier lookup would be missed (#190).
    */
-  #refreshTimes(shiftId: string, graceSeconds: number, now: number): D1PreparedStatement[] {
-    const grace = `CASE WHEN shifts.status = 'grace' THEN shifts.grace_ends_at - shifts.end_at ELSE ?2 END`;
+  #refreshTimes(shift: string | { userId: number; endingAt: number }, graceSeconds: number, now: number): D1PreparedStatement[] {
+    // The Shift's id, from its values as the parameters numbered from `n`.
+    const idFrom = (n: number) => (typeof shift === "string" ? `?${n}` : SHIFT_ENDING_AT(`?${n}`, `?${n + 1}`));
+    const idValues = typeof shift === "string" ? [shift] : [shift.userId, shift.endingAt];
+    const id = idFrom(5);
+    const grace = `CASE WHEN shifts.status = 'grace' THEN shifts.grace_ends_at - shifts.end_at ELSE ?1 END`;
     // One already too late stays so with no end, or once 24 hours have passed since it was first known (ADR-0001).
-    const tooLate = `(shifts.created_at - shifts.start_at > ?4 OR COALESCE(shifts.created_at - r.end_at > ?3, 0)
-      OR (shifts.status = 'too_late' AND (r.end_at IS NULL OR ?5 - shifts.created_at > ?3)))`;
+    const tooLate = `(shifts.created_at - shifts.start_at > ?3 OR COALESCE(shifts.created_at - r.end_at > ?2, 0)
+      OR (shifts.status = 'too_late' AND (r.end_at IS NULL OR ?4 - shifts.created_at > ?2)))`;
     return [
       this.db
         .prepare(
           `UPDATE shifts SET start_at = s.start_at
-           FROM (SELECT MIN(start_at) AS start_at FROM shift_segments WHERE shift_id = ?1) AS s
-           WHERE shifts.id = ?1 AND shifts.status IN (${RETIMED}) AND s.start_at IS NOT NULL`,
+           FROM (SELECT MIN(start_at) AS start_at FROM shift_segments WHERE shift_id = ${idFrom(1)}) AS s
+           WHERE shifts.id = ${idFrom(1)} AND shifts.status IN (${RETIMED}) AND s.start_at IS NOT NULL`,
         )
-        .bind(shiftId),
+        .bind(...idValues),
       this.db
         .prepare(
           `UPDATE shifts SET
@@ -761,19 +760,19 @@ export class WorkList {
              ended_by_schedule = 0
            FROM (
              SELECT CASE
-                      WHEN EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ?1 AND end_at IS NULL) THEN NULL
+                      WHEN EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ${id} AND end_at IS NULL) THEN NULL
                       WHEN b.time_activity_id IS NOT NULL THEN b.end_at
                       ELSE seg.last_end END AS end_at
-             FROM (SELECT MAX(end_at) AS last_end FROM shift_segments WHERE shift_id = ?1) AS seg
+             FROM (SELECT MAX(end_at) AS last_end FROM shift_segments WHERE shift_id = ${id}) AS seg
              LEFT JOIN manual_breaks b
-               ON b.start_at = seg.last_end AND b.user_id = (SELECT user_id FROM shifts WHERE id = ?1)
+               ON b.start_at = seg.last_end AND b.user_id = (SELECT user_id FROM shifts WHERE id = ${id})
            ) AS r
-           WHERE shifts.id = ?1 AND shifts.status IN (${RETIMED})
-             AND EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ?1)
+           WHERE shifts.id = ${id} AND shifts.status IN (${RETIMED})
+             AND EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ${id})
              -- Treated as ended at its planned end (#24): still open, it stays so ended.
              AND NOT (r.end_at IS NULL AND shifts.ended_by_schedule = 1)`,
         )
-        .bind(shiftId, graceSeconds, BACKFILL_CUTOFF_SECONDS, RETENTION_SECONDS, now),
+        .bind(graceSeconds, BACKFILL_CUTOFF_SECONDS, RETENTION_SECONDS, now, ...idValues),
     ];
   }
 
@@ -792,17 +791,27 @@ export class WorkList {
    * arrived first, the segment's place is taken. If it became a Shift of its
    * own, it's folded in first ({@link #foldReplacement}, #167), or if it was
    * checked by then, takes the Shift's form ({@link #moveCredit}, #187).
+   *
+   * If its Shift is folded into another between the lookup and the delete,
+   * nothing is deleted and both run again (#190).
    */
   async deleteSegment(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
-    const now = opts.now;
     await this.#rememberDelete(d);
-    await this.#foldReplacement(d, opts.gracePeriodMinutes * 60, now);
+    for (let i = 0; !(await this.#tryDeleteSegment(d, opts.gracePeriodMinutes * 60, opts.now)); i++) {
+      // Failing the delivery makes Connecteam send it again.
+      if (i === MAX_LOOKUPS) throw new Error("a deleted Shift Segment's Shift kept changing while it was deleted");
+    }
+  }
+
+  /** Look up a deleted segment's Shift and delete the segment from it. `false`, with nothing deleted, when that stopped being its Shift in between. */
+  async #tryDeleteSegment(d: RecordDelete, graceSeconds: number, now: number): Promise<boolean> {
+    await this.#foldReplacement(d, graceSeconds, now);
     const known = await this.db
       .prepare("SELECT shift_id FROM shift_segments WHERE time_activity_id = ?")
       .bind(d.timeActivityId)
       .first<{ shift_id: string }>();
-    if (!known) return;
-    await this.db.batch([
+    if (!known) return true;
+    const results = await this.db.batch([
       ...this.#moveCredit(known.shift_id, d, now),
       this.db
         .prepare(
@@ -812,13 +821,13 @@ export class WorkList {
               WHERE o.shift_id = shift_segments.shift_id AND o.time_activity_id != ?1
                 AND ${SEGMENT_MOSTLY_WITHIN("o", "shift_segments")} LIMIT 1)
            FROM shift_segments
-           WHERE time_activity_id = ?1 AND end_at IS NOT NULL AND ${NOT_EDITED_SINCE("?2")}`,
+           WHERE time_activity_id = ?1 AND shift_id = ?3 AND end_at IS NOT NULL AND ${NOT_EDITED_SINCE("?2")}`,
         )
-        .bind(d.timeActivityId, d.eventAt),
+        .bind(d.timeActivityId, d.eventAt, known.shift_id),
       this.db
-        .prepare(`DELETE FROM shift_segments WHERE time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")}`)
-        .bind(d.timeActivityId, d.eventAt),
-      ...this.#refreshTimes(known.shift_id, opts.gracePeriodMinutes * 60, now),
+        .prepare(`DELETE FROM shift_segments WHERE time_activity_id = ?1 AND shift_id = ?3 AND ${NOT_EDITED_SINCE("?2")}`)
+        .bind(d.timeActivityId, d.eventAt, known.shift_id),
+      ...this.#refreshTimes(known.shift_id, graceSeconds, now),
       this.db
         .prepare(
           `UPDATE shifts SET deleted_at = ?
@@ -833,7 +842,11 @@ export class WorkList {
              AND EXISTS (SELECT 1 FROM shifts WHERE id = ?2 AND deleted_at IS NOT NULL)`,
         )
         .bind(now, known.shift_id),
+      this.db
+        .prepare("SELECT NOT EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ? AND shift_id != ?) AS settled")
+        .bind(d.timeActivityId, known.shift_id),
     ]);
+    return (results.at(-1)!.results[0] as { settled: number }).settled === 1;
   }
 
   /**
