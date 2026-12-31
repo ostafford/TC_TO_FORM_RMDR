@@ -698,6 +698,19 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       expect(remindedOf()).toEqual([DAY, EVENING]);
     });
 
+    it("gets its own Reminder when the old one, with its form sent, is deleted during its break (#198)", async () => {
+      await h.webhook(event("clock_out"));
+      await firstPart();
+      await h.webhook(manualBreak({ eventType: "clock_in", userId: JORDAN.userId, id: "br-1", start: supper.start }));
+      await h.webhook(formSubmission(submitted(END + 10 * MINUTE)));
+      await h.tick(END + GRACE);
+      await remove("ta-1", END + GRACE + MINUTE);
+      await h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...supper }));
+      await secondPart();
+      await h.tick(end + GRACE);
+      expect(remindedOf()).toEqual([EVENING]);
+    });
+
     it("gets its own Reminder when its later end is saved at the same moment as the delete", async () => {
       await h.webhook(event("clock_out"));
       await firstPart();
@@ -1270,6 +1283,53 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       await remove("ta-1", DELETED);
       await h.tick(NEXT_MORNING);
       expect(escalations()).toEqual([]);
+    });
+
+    describe("with a manual break at its end (#198)", () => {
+      const schedulerShiftId = "6a4765acf53a91b0ea084fb4:74692f68-51e8-4e4e-a8c8-cd4ac8918446";
+      const br = (eventType: string, start: number, end?: number) =>
+        h.webhook(manualBreak({ eventType, userId: JORDAN.userId, id: "br-1", start, ...(end !== undefined ? { end } : {}) }));
+
+      /** Credit a form to ta-1, and remind ta-2 at its planned end, while it's on a break. */
+      async function remindedOnBreak() {
+        h.ct.addScheduler(10).addScheduledShift({ schedulerId: 10, id: schedulerShiftId, ...later, userId: JORDAN.userId });
+        await h.webhook(event("clock_out"));
+        await h.webhook(event("clock_out", { id: "ta-2", ...later, schedulerShiftId }));
+        await br("clock_in", later.end);
+        await h.webhook(formSubmission(submitted(END + 20 * MINUTE)));
+        await h.tick(later.end + MINUTE);
+        await h.tick(later.end + MINUTE + GRACE);
+        expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+      }
+
+      it("doesn't take the form when reminded on that break, still open", async () => {
+        await remindedOnBreak();
+        await remove("ta-1", DELETED);
+        await h.tick(NEXT_MORNING);
+        expect(escalations()).toHaveLength(1);
+      });
+
+      it("takes the form when reminded on that break, ended since", async () => {
+        await remindedOnBreak();
+        await br("clock_out", later.end, later.end + 40 * MINUTE);
+        await remove("ta-1", DELETED);
+        await h.tick(NEXT_MORNING);
+        expect(escalations()).toEqual([]);
+      });
+
+      it("takes the form of an old one on the same break", async () => {
+        const lunch = { start: START + 3 * HOUR, end: START + 3.5 * HOUR };
+        await h.webhook(event("clock_out", { end: lunch.start }));
+        await br("clock_in", lunch.start);
+        await add("ta-2", { start: later.start, end: lunch.start }, lunch.start + 5 * MINUTE);
+        await h.webhook(formSubmission(submitted(lunch.start + 6 * MINUTE)));
+        await remove("ta-1", lunch.start + 7 * MINUTE);
+        await br("clock_out", lunch.start, lunch.end);
+        await h.webhook(event("clock_out", { id: "ta-3", start: lunch.end, end: END }));
+        await h.tick(END + GRACE);
+        await h.tick(NEXT_MORNING);
+        expect(h.ct.dms).toEqual([]);
+      });
     });
 
     it("counts the form once: sent again, it doesn't close another Missed Form", async () => {

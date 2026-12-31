@@ -708,6 +708,9 @@ export class WorkList {
                -- Another part keeps the form here, unless it's one from before a segment never clocked out of.
                AND NOT EXISTS (SELECT 1 FROM shift_segments part WHERE part.shift_id = ?1 AND part.time_activity_id != ?2
                  AND NOT (gone.end_at IS NULL AND part.end_at IS NOT NULL AND part.end_at <= gone.start_at AND worked.end_at > gone.start_at))
+               -- One on a break hasn't ended, unless the old one ran into that break too (#198). By its segments: a checked Shift's own row can be out of date.
+               AND NOT EXISTS (SELECT 1 FROM manual_breaks b WHERE b.user_id = old.user_id AND b.end_at IS NULL AND b.start_at = worked.end_at
+                 AND b.start_at != covered.end_at)
                AND (${replacesOpen} OR ${MOSTLY_WITHIN("worked.start_at", "worked.end_at", "covered")})
              ORDER BY IIF(${replacesOpen}, MAX(worked.start_at - gone.start_at, 0), NULL) NULLS LAST,
                ${OVERLAP("worked.start_at", "worked.end_at", "covered")} DESC LIMIT 1
