@@ -126,6 +126,19 @@ const FOLDABLE = (id: string) =>
   `(EXISTS (SELECT 1 FROM shifts u WHERE u.id = ${id} AND u.status IN (${RETIMED}) AND u.credited_submission_id IS NULL AND u.deleted_at IS NULL)
     AND NOT EXISTS (SELECT 1 FROM send_claims WHERE claim_key = 'reminder:' || ${id}))`;
 
+/**
+ * A Shift Segment write's guard: the Shift looked up for it is still the one to
+ * save it to. Another delivery may have folded that Shift away since, or saved
+ * the segment to another (#173). A Shift named after the segment itself may be
+ * new. `shiftId` and `id` are the write's parameters.
+ */
+const STILL_ITS_SHIFT = (shiftId: string, id: string) =>
+  `((${shiftId} = ${id} OR EXISTS (SELECT 1 FROM shifts WHERE id = ${shiftId}))
+    AND NOT EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ${id} AND shift_id != ${shiftId}))`;
+
+/** How many times a Shift Segment's Shift is looked up again: each means another delivery changed it meanwhile (#173). */
+const MAX_LOOKUPS = 10;
+
 /** How many merges one write may make across breaks: a Shift with this many breaks resumed out of order. */
 const MAX_JOINS = 10;
 
@@ -337,6 +350,8 @@ export class WorkList {
    * - A delivery older than its record's delete changes nothing (#151): a late
    *   clock-out doesn't bring back a deleted Shift. Each statement that could
    *   bring it back checks this itself, so a delete landing meanwhile is seen.
+   * - If its Shift is folded into another between the lookup and the save,
+   *   the segment isn't saved and the lookup runs again (#173).
    * - A Shift no check was made for (`open`, `grace` or `too_late`) takes its times from its
    *   segments and breaks, and once it has an end, its Grace Period is timed
    *   from that end. An edit before the check moves the Grace Period with it.
@@ -350,6 +365,16 @@ export class WorkList {
    *   would take the user's next submission.
    */
   async recordSegment(w: SegmentWrite, opts: { formIds: number[]; gracePeriodMinutes: number; now: number }): Promise<void> {
+    const graceSeconds = opts.gracePeriodMinutes * 60;
+    for (let i = 0; !(await this.#saveSegment(w, { ...opts, graceSeconds })); i++) {
+      // Failing the delivery makes Connecteam send it again.
+      if (i === MAX_LOOKUPS) throw new Error("a Shift Segment's Shift kept changing while it was saved");
+    }
+    await this.#joinAcrossBreaks(w.userId, graceSeconds, opts.now);
+  }
+
+  /** Look up a segment's Shift and save it there. `false`, with the segment not saved, when that stopped being its Shift in between. */
+  async #saveSegment(w: SegmentWrite, opts: { formIds: number[]; graceSeconds: number; now: number }): Promise<boolean> {
     const a = w.activity;
     const known = await this.db
       .prepare(
@@ -370,14 +395,13 @@ export class WorkList {
     const alreadyRecorded = known?.rank === 0;
     const restored = alreadyRecorded ? null : await this.#takeDeletedPlace(w, known?.id ?? null);
     const shiftId = known?.id ?? restored ?? a.id;
-    const graceSeconds = opts.gracePeriodMinutes * 60;
     const eventAt = w.eventAt ?? null;
 
-    await this.db.batch([
+    const results = await this.db.batch([
       this.db
         .prepare(
           `INSERT INTO shifts (id, user_id, time_clock_id, start_at, start_tz, scheduler_shift_id, form_ids, status, created_at)
-           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8 WHERE ${NOT_DELETED_SINCE("?9", "?10")}
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8 WHERE ${NOT_DELETED_SINCE("?9", "?10")} AND ${STILL_ITS_SHIFT("?1", "?9")}
            ON CONFLICT (id) DO NOTHING`,
         )
         .bind(
@@ -396,29 +420,31 @@ export class WorkList {
       this.db
         .prepare(
           `UPDATE shifts SET deleted_at = NULL, restored_at = ?4
-           WHERE id = ?1 AND deleted_at IS NOT NULL AND ${NOT_DELETED_SINCE("?2", "?3")}`,
+           WHERE id = ?1 AND deleted_at IS NOT NULL AND ${NOT_DELETED_SINCE("?2", "?3")} AND ${STILL_ITS_SHIFT("?1", "?2")}`,
         )
         .bind(shiftId, a.id, eventAt, opts.now),
       // A later segment can carry the Scheduled Shift's id the first didn't (#24).
       this.db
         .prepare(
           `UPDATE shifts SET scheduler_shift_id = COALESCE(scheduler_shift_id, ?4)
-           WHERE id = ?1 AND ${NOT_DELETED_SINCE("?2", "?3")}`,
+           WHERE id = ?1 AND ${NOT_DELETED_SINCE("?2", "?3")} AND ${STILL_ITS_SHIFT("?1", "?2")}`,
         )
         .bind(shiftId, a.id, eventAt, a.schedulerShiftId ?? null),
       this.db
         .prepare(
           `INSERT INTO shift_segments (time_activity_id, shift_id, start_at, end_at, event_at)
-           SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${NOT_DELETED_SINCE("?1", "?5")}
+           SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${NOT_DELETED_SINCE("?1", "?5")} AND ${STILL_ITS_SHIFT("?2", "?1")}
            ON CONFLICT (time_activity_id) DO UPDATE SET
              start_at = excluded.start_at, end_at = COALESCE(excluded.end_at, shift_segments.end_at),
              event_at = COALESCE(excluded.event_at, shift_segments.event_at)
            WHERE ${NOT_OLDER("shift_segments")}`,
         )
         .bind(a.id, shiftId, a.start.timestamp, endAt, eventAt),
-      ...this.#refreshTimes(shiftId, graceSeconds, opts.now),
+      ...this.#refreshTimes(shiftId, opts.graceSeconds, opts.now),
+      // Nothing above can turn this from false to true.
+      this.db.prepare(`SELECT ${STILL_ITS_SHIFT("?1", "?2")} AS saved`).bind(shiftId, a.id),
     ]);
-    await this.#joinAcrossBreaks(w.userId, graceSeconds, opts.now);
+    return (results.at(-1)!.results[0] as { saved: number }).saved === 1;
   }
 
   /**

@@ -7,7 +7,7 @@
  * segment's `clock_in`.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { FORM_ID, deletion, harness, manualBreak, resetDb, timeActivity } from "./harness.js";
+import { FORM_ID, deletion, formSubmission, harness, manualBreak, resetDb, timeActivity } from "./harness.js";
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -522,5 +522,76 @@ describe("a Shift with a break, added by an Admin the next day (#169)", () => {
     await addSegment("ta-am", START, late, late + MINUTE, "admin_edit");
     await h.tick(late + HOUR);
     expect(h.ct.calls).toEqual([]);
+  });
+});
+
+describe("a segment saved at the same moment as its Shift is joined to another across a break (#173)", () => {
+  const NEXT_DAY = 24 * HOUR;
+  const EDITED = END + 10 * MINUTE;
+
+  const editAfternoon = () => segment("admin_edit", "ta-2", BACK, EDITED);
+  const morning = () => segment("admin_add", "ta-1", START, LUNCH);
+
+  const saves: Record<string, () => Promise<void>> = {
+    async "an edit of it"() {
+      await segment("clock_out", "ta-2", BACK, END);
+      await racing(editAfternoon, morning);
+    },
+    async "an edit landing during the join"() {
+      await segment("clock_out", "ta-2", BACK, END);
+      h.beforeFold = async () => {
+        await editAfternoon();
+      };
+      await morning();
+      expect(h.beforeFold).toBeNull();
+    },
+    async "an edit overtaken by its first delivery"() {
+      await racing(editAfternoon, async () => {
+        await segment("clock_out", "ta-2", BACK, END);
+        await morning();
+      });
+    },
+    async "a new record for it"() {
+      await segment("clock_out", "ta-2", BACK, END);
+      await racing(() => segment("admin_add", "ta-2b", BACK, EDITED), morning);
+    },
+  };
+
+  /** Deliver `saved`, with `other` landing once the Shift to save it to was looked up. */
+  async function racing(saved: () => Promise<Response>, other: () => Promise<unknown>) {
+    h.beforeRecord = async () => {
+      await other();
+    };
+    expect((await saved()).status).toBe(200);
+    expect(h.beforeRecord).toBeNull();
+  }
+
+  beforeEach(async () => {
+    await brk("admin_add", "br-1", LUNCH, BACK);
+  });
+
+  describe.each(Object.keys(saves))("the afternoon, by %s", (what) => {
+    it("gets one Reminder, for the whole Shift with its new end", async () => {
+      await saves[what]!();
+      await h.tick(END + GRACE);
+      expect(h.ct.dms).toEqual([]);
+      await h.tick(EDITED + GRACE);
+      expect(h.ct.dms.map((d) => /Shift: .*/.exec(d.text)?.[0])).toEqual(["Shift: Tue 6 Oct, 9:00 am – 5:12 pm"]);
+    });
+
+    it("leaves nothing to take the next day's form", async () => {
+      await saves[what]!();
+      await h.tick(EDITED + GRACE);
+      h.ct.dms.length = 0;
+
+      const at = START + NEXT_DAY;
+      await segment("clock_in", "ta-next", at);
+      const s = { formSubmissionId: "s-next", formId: FORM_ID, submittingUserId: user, submissionTimestamp: at + HOUR };
+      h.ct.submit(s);
+      await h.webhook(formSubmission(s));
+      await segment("clock_out", "ta-next", at, END + NEXT_DAY);
+      await h.tick(END + NEXT_DAY + GRACE);
+      expect(h.ct.dms).toEqual([]);
+    });
   });
 });
