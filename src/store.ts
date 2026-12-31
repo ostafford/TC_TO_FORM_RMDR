@@ -684,8 +684,8 @@ export class WorkList {
   #moveCredit(shiftId: string, d: RecordDelete, now: number): D1PreparedStatement[] {
     const moving = `user_id = (SELECT user_id FROM shifts WHERE id = ?1) AND credited_submission_id LIKE '${MOVING}%'`;
     const replacesOpen = `(old.end_at IS NULL AND ${REPLACES_OPEN("worked", "gone", "covered.start_at", "old.credited_sent_at")})`;
-    // On a break begun after the old Shift, it ends at the break's end, or its planned end if treated as ending then. `NULL`, so no match, when neither is known (#198).
-    const workedEnd = `CASE WHEN later.time_activity_id IS NULL THEN worked.end_at ELSE COALESCE(later.end_at, IIF(other.ended_by_schedule = 1, other.end_at, NULL)) END`;
+    // On a break begun after the old Shift's last clock-out, its own row has the end it was given, `NULL` for none: no match (#198).
+    const workedEnd = `IIF(later.time_activity_id IS NULL, worked.end_at, MAX(worked.end_at, other.end_at))`;
     return [
       this.db
         .prepare(

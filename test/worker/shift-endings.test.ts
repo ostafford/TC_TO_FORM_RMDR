@@ -1312,10 +1312,13 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
         expect(escalations()).toEqual([]);
       });
 
-      it("takes the form when reminded on that break, ended since", async () => {
+      it.each([
+        ["soon after", 40 * MINUTE],
+        ["10 hours later", 10 * HOUR],
+      ])("takes the form when reminded on that break, ended %s", async (_, length) => {
         await remindedOnBreak(later, later.end + 5 * MINUTE);
-        await breakEvent("clock_out", later.end, later.end + 40 * MINUTE);
-        await remove("ta-1", DELETED);
+        await breakEvent("clock_out", later.end, later.end + length);
+        await remove("ta-1", later.end + length + MINUTE);
         await h.tick(NEXT_MORNING);
         expect(escalations()).toEqual([]);
       });
@@ -1323,6 +1326,30 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       it("a different Shift reminded on that break, still open, doesn't take the form", async () => {
         await remindedOnBreak({ start: END - 5 * MINUTE, end: END + 3 * MINUTE }, END + 2 * HOUR);
         await remove("ta-1", END + 3 * HOUR);
+        await h.tick(NEXT_MORNING);
+        expect(escalations()).toHaveLength(1);
+      });
+
+      it("takes the form when that break arrives after its Reminder", async () => {
+        await remindedReplacement();
+        await breakEvent("clock_in", later.end);
+        await remove("ta-1", DELETED);
+        await h.tick(NEXT_MORNING);
+        expect(escalations()).toEqual([]);
+      });
+
+      it("a different Shift that ran past its planned end into that break doesn't take the form", async () => {
+        const evening = { start: END - HOUR, end: END + 3 * HOUR };
+        h.ct.addScheduler(10).addScheduledShift({ schedulerId: 10, id: schedulerShiftId, start: evening.start, end: END, userId: JORDAN.userId });
+        await h.webhook(event("clock_out"));
+        await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-2", start: evening.start, schedulerShiftId }));
+        await h.webhook(formSubmission(submitted(END + 20 * MINUTE)));
+        await h.tick(END + MINUTE);
+        await h.tick(END + MINUTE + GRACE);
+        expect(h.ct.dms.map((d) => d.userId)).toEqual([JORDAN.userId]);
+        await h.webhook(event("clock_out", { id: "ta-2", ...evening }));
+        await breakEvent("clock_in", evening.end);
+        await remove("ta-1", evening.end + 10 * MINUTE);
         await h.tick(NEXT_MORNING);
         expect(escalations()).toHaveLength(1);
       });
