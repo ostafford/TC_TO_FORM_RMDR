@@ -599,8 +599,10 @@ export class WorkList {
     now: number,
     replacing?: { deleted: RecordDelete; start: number; end: number },
   ): Promise<boolean> {
-    // Each statement checks again: a cron run may have claimed the Reminder since, or a newer edit outdated the delete or moved the folded Shift.
+    // Each statement checks again: a cron run may have claimed the Reminder since, a newer edit outdated the delete or moved the folded Shift,
+    // or the kept Shift been deleted or folded away itself (#189).
     const still = `${FOLDABLE("?2")}
+      AND EXISTS (SELECT 1 FROM shifts WHERE id = ?1 AND deleted_at IS NULL)
       AND (?3 IS NULL OR (
         EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ?3 AND ${NOT_EDITED_SINCE("?4")})
         AND EXISTS (SELECT 1 FROM shifts WHERE id = ?2 AND start_at = ?5 AND end_at = ?6)))`;
