@@ -9,7 +9,7 @@ import { deletion, formSubmission, manualBreak, timeActivity } from "../../test/
 import { startClock } from "../shared/clock.js";
 import { play, type Expected, type Step } from "../shared/play.js";
 import type { Sandbox } from "../shared/start.js";
-import { allDue, rehearsal, type OwnStory, type Why } from "./live-story.js";
+import { allDue, planRehearsal, type OwnStory, type Why } from "./live-story.js";
 import { COMPANY, person, type Does, type Gets, type Person } from "./company.js";
 import { CONNECTEAM_PATH, SCHEDULER_ID, SETTINGS, SUBMIT_PATH, type Held } from "./settings.js";
 
@@ -38,7 +38,7 @@ export interface Extra {
   steps: (Omit<Step, "at"> & { at: string })[];
   /** More for some of the company to do, by first name. It mustn't change who gets what. */
   days: Record<string, Does[]>;
-  /** The live app plays up to and including `until`, and is held to its own story. Anyone the two stories can't agree on is left out. */
+  /** The live app plays up to and including `until`, and is held to its own story. */
   live?: { story: OwnStory; until: string };
 }
 
@@ -146,9 +146,10 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
   };
   const ownStory: OwnStory = { company: COMPANY, settings: SETTINGS, expected };
   const { live } = extra;
-  const { leftOut, due } = live ? rehearsal(live.story, ownStory, (time) => at(time) <= at(live.until)) : { leftOut: new Map<string, Why>(), due: allDue(ownStory) };
+  const { leftOut, due } = live ? planRehearsal(live.story, ownStory, (time) => at(time) <= at(live.until)) : { leftOut: new Map<string, Why>(), due: allDue(ownStory) };
   // The pretend Connecteam in ./worker.ts has these same people, once it's told who is left out.
   const company = COMPANY.filter((p) => !leftOut.has(p.firstName));
+  const absent = COMPANY.filter((p) => leftOut.has(p.firstName)).map((p) => p.userId);
   if (live && leftOut.size) {
     say("Left out until the next go-live, so their stories aren't tried against the waiting migrations:");
     for (const [firstName, why] of leftOut) say(`  ${firstName}: ${WHY[why](live.until)}`);
@@ -169,7 +170,8 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
   const scheduledShifts: Held["scheduledShifts"] = company.flatMap(({ firstName, userId, scheduled }) =>
     scheduled ? [[`1:${SCHEDULER_ID}:${scheduledShiftId(firstName)}`, { id: scheduledShiftId(firstName), startTime: at(scheduled.from), endTime: at(scheduled.to), assignedUserIds: [userId] }]] : [],
   );
-  const { status } = await sandbox.fetch(CONNECTEAM_PATH, { method: "PUT", body: JSON.stringify({ scheduledShifts, leftOut: COMPANY.filter((p) => leftOut.has(p.firstName)).map((p) => p.userId) } satisfies Partial<Held>) });
+  const held: Partial<Held> = { scheduledShifts, leftOut: absent };
+  const { status } = await sandbox.fetch(CONNECTEAM_PATH, { method: "PUT", body: JSON.stringify(held) });
   if (status !== 200) throw new Error(`The pretend Connecteam answered ${status} to the Scheduled Shifts and who is left out.`);
 
   const steps: Step[] = extra.steps.map((step) => ({ ...step, at: at(step.at) }));

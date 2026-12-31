@@ -131,7 +131,11 @@ was.
    anyone new, anyone whose day changed, and anyone a message is about that moved
    from one side of 10:05 PM to the other, and names them. Their stories aren't
    tried against the waiting migrations until step 2 is done, so read that list
-   before going live.
+   before going live. If Priya, Sam or Olive is on it, fewer webhooks reach the
+   apps after the migrations too. It stops with an error if nobody with a message
+   is left, or if every Admin is left out, as Escalations then have nobody to go
+   to. It can also still fail for a fix that adds or drops a message about someone
+   whose day hasn't changed.
 2. After it, put the commit you deployed (`git rev-parse HEAD`) in
    [`sandbox/app/live.ts`](../sandbox/app/live.ts), through a pull request.
    Otherwise the next rehearsal starts from the wrong app.

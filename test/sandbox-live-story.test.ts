@@ -1,7 +1,7 @@
-/** Who takes part in a go-live rehearsal, and which story each app is held to (#182, #192), when today's company or settings aren't the live commit's. */
+/** Who takes part in a go-live planRehearsal, and which story each app is held to (#182, #192), when today's company or settings aren't the live commit's. */
 import { describe, expect, it } from "vitest";
 import type { Person } from "../sandbox/app/company.js";
-import { rehearsal, type OwnStory } from "../sandbox/app/live-story.js";
+import { planRehearsal, type OwnStory } from "../sandbox/app/live-story.js";
 
 const words = (story: string): OwnStory["expected"] => (who, gets, at) => ({ at, to: who.firstName, name: gets.message, words: [story] });
 
@@ -27,10 +27,10 @@ const onLiveApp = (at: string) => !at.endsWith("tomorrow") && !/^(10:(0[6-9]|[1-
 
 /** Each message as "who at when, in whose words". */
 const told = (live: OwnStory, today: OwnStory) =>
-  rehearsal(live, today, onLiveApp)
+  planRehearsal(live, today, onLiveApp)
     .due.map(({ who, gets, expected }) => `${who.firstName}${"about" in gets ? ` about ${gets.about}` : "naming" in gets ? ` naming ${Object.keys(gets.naming).join(", ")}` : ""} at ${gets.at}, ${expected(who, gets, 0, 0).words[0]}`)
     .sort();
-const leftOut = (live: OwnStory, today: OwnStory) => Object.fromEntries(rehearsal(live, today, onLiveApp).leftOut);
+const leftOut = (live: OwnStory, today: OwnStory) => Object.fromEntries(planRehearsal(live, today, onLiveApp).leftOut);
 
 /** Priya, with one Escalation Summary at 7:00 AM. */
 const priyaAt7 = (...names: string[]): Person => ({
@@ -74,15 +74,35 @@ describe("what each app should send", () => {
       expect(leftOut(story("live", live), story("today", today))).toEqual({ Mia: "moved" });
       expect(told(story("live", live), story("today", today))).toEqual(["Leo at 5:30 PM, live", "Priya naming Leo at 7:00 AM tomorrow, today"]);
     }
-    expect(leftOut(story("live", [mia("5:30 PM")]), story("today", [mia("10:10 PM")]))).toEqual({ Mia: "moved" });
+    expect(leftOut(story("live", [mia("5:30 PM"), leo("5:30 PM")]), story("today", [mia("10:10 PM"), leo("5:30 PM")]))).toEqual({ Mia: "moved" });
+  });
+
+  it("leaves out whoever a message is about when it moves, though a setting has changed too", () => {
+    expect(leftOut(story("live", [mia("5:30 PM"), leo("5:30 PM")]), story("today", [mia("10:10 PM"), leo("5:30 PM")], { GRACE: "31" }))).toEqual({ Mia: "moved" });
+  });
+
+  it("keeps someone whose message is only added or dropped, so it's still checked", () => {
+    const one = mia("5:30 PM");
+    const two: Person = { ...one, gets: [...one.gets!, ...mia("7:00 AM tomorrow").gets!] };
+    expect(leftOut(story("live", [one]), story("today", [two]))).toEqual({});
+    expect(told(story("live", [one]), story("today", [two]))).toEqual(["Mia at 5:30 PM, live", "Mia at 7:00 AM tomorrow, today"]);
+    expect(leftOut(story("live", [two]), story("today", [one]))).toEqual({});
+    // One of several that moves is still a move.
+    const three: Person = { ...one, gets: [...mia("1:30 PM").gets!, ...two.gets!] };
+    const later: Person = { ...one, gets: [...two.gets!, ...mia("7:00 AM tomorrow").gets!] };
+    expect(leftOut(story("live", [three, leo("5:30 PM")]), story("today", [later, leo("5:30 PM")]))).toEqual({ Mia: "moved" });
+  });
+
+  it("refuses to rehearse when that leaves no message to check", () => {
+    expect(() => planRehearsal(story("live", [mia("5:30 PM")]), story("today", [mia("6:30 PM", "6:00 PM")]), onLiveApp)).toThrow(
+      "Everyone who gets a message is left out (Mia), so there's nothing to rehearse.",
+    );
   });
 
   it("is today's, in the live words, once a setting both have has changed, but not for a new setting", () => {
     const live = story("live", [mia("5:30 PM")]);
     expect(told(live, story("today", [mia("6:00 PM")], { GRACE: "60" }))).toEqual(["Mia at 6:00 PM, live"]);
     expect(told(live, story("today", [mia("6:00 PM")], { GRACE: "30", NEW: "1" }))).toEqual(["Mia at 5:30 PM, live"]);
-    // Both apps play on today's settings, so the live story's times say nothing about what moved.
-    expect(leftOut(live, story("today", [mia("10:10 PM")], { GRACE: "300" }))).toEqual({});
   });
 
   it("is in today's words for a kind of message the live story can't describe", () => {

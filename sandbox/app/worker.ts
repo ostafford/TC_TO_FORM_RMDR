@@ -22,8 +22,8 @@ for (const { userId, firstName, lastName, role, left, directManager } of COMPANY
   });
 }
 
-/** Nobody's direct manager any more either. */
 const leftOut = new Set<number>();
+/** Nobody has them as a direct manager after this, either. */
 function leaveOut(userId: number) {
   leftOut.add(userId);
   connecteam.users.delete(userId);
