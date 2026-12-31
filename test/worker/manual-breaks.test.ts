@@ -742,3 +742,191 @@ describe("a change to a Shift at the same moment as it's joined to another acros
     await endsAt(TWO, "2:00 pm");
   });
 });
+
+describe("a break whose start is moved (#201)", () => {
+  const FIVE = syd(17);
+  const SIX = syd(18);
+  const SIX_15 = syd(18, 15);
+  const EDITED = syd(18, 20);
+
+  const editBreak = (start: number, end: number | undefined, at = EDITED, arrives = at) =>
+    h.webhook(
+      { ...manualBreak({ eventType: "admin_edit", userId: user, id: "br-1", start, ...(end !== undefined ? { end } : {}) }), eventTimestamp: at },
+      { at: arrives },
+    );
+  const deleteBreak = (at: number) =>
+    h.webhook({ ...deletion({ userId: user, id: "br-1", at }), activityType: "manual_break" });
+  const remindedOf = () => h.ct.dms.map((d) => /Shift: .*/.exec(d.text)?.[0]);
+  const DAY = "Shift: Tue 6 Oct, 9:00 am – 5:00 pm";
+
+  /** Clock in at 9:00 am and out at 5:00 pm, onto a break. */
+  async function dayThenBreak() {
+    await segment("clock_in", "ta-1", START);
+    await segment("clock_out", "ta-1", START, FIVE);
+    await brk("clock_in", "br-1", FIVE);
+  }
+
+  it("ends the Shift it came from at its last clock-out, with one Reminder", async () => {
+    await dayThenBreak();
+    await editBreak(SIX, SIX_15);
+    await h.tick(syd(19));
+    await h.tick(syd(19, 30));
+    expect(remindedOf()).toEqual([DAY]);
+    expect(checks().map((c) => c.query.submittingEndTime)).toEqual([String(FIVE + GRACE)]);
+  });
+
+  it("gives that Shift its whole Grace Period from its last clock-out", async () => {
+    await dayThenBreak();
+    await editBreak(SIX, SIX_15, FIVE + 5 * MINUTE);
+    await h.tick(FIVE + GRACE - MINUTE);
+    expect(h.ct.calls).toEqual([]);
+    await h.tick(FIVE + GRACE);
+    expect(remindedOf()).toEqual([DAY]);
+  });
+
+  it("takes back the end of a finished break too", async () => {
+    await dayThenBreak();
+    await brk("clock_out", "br-1", FIVE, syd(17, 20));
+    await editBreak(SIX, SIX_15, syd(17, 25));
+    await h.tick(FIVE + GRACE);
+    expect(remindedOf()).toEqual([DAY]);
+  });
+
+  it("ends a Shift treated as ended at its planned end at its real clock-out", async () => {
+    h.ct.addScheduler(1).addScheduledShift({ schedulerId: 1, id: "sched-1", start: START, end: syd(17, 30), userId: user });
+    await h.webhook(timeActivity({ eventType: "clock_out", userId: user, id: "ta-1", start: START, end: FIVE, schedulerShiftId: "sched-1" }));
+    await brk("clock_in", "br-1", FIVE);
+    await h.tick(syd(17, 30));
+    await editBreak(SIX, SIX_15, syd(17, 40));
+    await h.tick(syd(17, 41));
+    expect(remindedOf()).toEqual([DAY]);
+  });
+
+  describe("from one Shift's end to another's", () => {
+    // 9:00 am to 12:00 pm, and 1:00 to 5:00 pm.
+    const ONE = syd(13);
+    beforeEach(async () => {
+      await segment("clock_out", "ta-1", START, LUNCH);
+      await segment("clock_out", "ta-2", ONE, FIVE);
+    });
+
+    it("leaves both with the right end", async () => {
+      await brk("admin_add", "br-1", LUNCH);
+      await editBreak(FIVE, syd(17, 15));
+      await h.tick(FIVE + GRACE);
+      expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 12:00 pm"]);
+      await h.tick(syd(17, 15) + GRACE);
+      expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 12:00 pm", "Shift: Tue 6 Oct, 1:00 pm – 5:15 pm"]);
+    });
+
+    it("moved back again, leaves both with the right end", async () => {
+      await brk("admin_add", "br-1", LUNCH);
+      await editBreak(FIVE, undefined, FIVE + MINUTE);
+      await editBreak(LUNCH, undefined, FIVE + 2 * MINUTE);
+      await h.tick(FIVE + GRACE);
+      expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 1:00 pm – 5:00 pm"]);
+    });
+
+    it("ends both at their last clock-outs when two edits moving it on are handled at the same moment", async () => {
+      await brk("admin_add", "br-1", LUNCH);
+      h.beforeBreak = async () => {
+        await editBreak(FIVE, undefined, FIVE + MINUTE);
+      };
+      await editBreak(SIX, SIX_15, FIVE + 2 * MINUTE);
+      expect(h.beforeBreak).toBeNull();
+      await h.tick(FIVE + GRACE);
+      expect(remindedOf().sort()).toEqual(["Shift: Tue 6 Oct, 1:00 pm – 5:00 pm", "Shift: Tue 6 Oct, 9:00 am – 12:00 pm"]);
+    });
+  });
+
+  describe("by an edit that no longer counts", () => {
+    it("older than one already applied, changes neither Shift", async () => {
+      await dayThenBreak();
+      await segment("clock_out", "ta-2", syd(17, 30), SIX);
+      await editBreak(FIVE, undefined, EDITED);
+      await editBreak(SIX, undefined, EDITED - MINUTE, EDITED + MINUTE);
+      await h.tick(SIX + GRACE);
+      expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 5:30 pm – 6:00 pm"]);
+    });
+
+    it("older than the break's delete, changes neither Shift", async () => {
+      await dayThenBreak();
+      await segment("clock_out", "ta-2", syd(17, 30), SIX);
+      await deleteBreak(EDITED);
+      await editBreak(SIX, undefined, EDITED - MINUTE, EDITED + MINUTE);
+      await h.tick(SIX + GRACE);
+      expect(remindedOf()).toEqual([DAY, "Shift: Tue 6 Oct, 5:30 pm – 6:00 pm"]);
+    });
+  });
+
+  it.each([
+    ["the Shift it came from", "older than one already applied", FIVE],
+    ["the Shift it would move to", "older than the break's delete", syd(16)],
+  ])("doesn't hurry a failing Reminder's next try for %s, by an edit %s", async (_, what, breakAt) => {
+    const DMS = `/chat/v1/conversations/privateMessage/${user}`;
+    await segment("clock_out", "ta-1", START, FIVE);
+    await brk("admin_add", "br-1", breakAt, breakAt + 10 * MINUTE);
+    if (what === "older than the break's delete") await deleteBreak(EDITED);
+    h.ct.failAll("POST", DMS, 503);
+    // Tries, with waits of 1, 2, 4 and 8 minutes after them.
+    const first = syd(17, 40);
+    for (let m = 0; m <= 7; m++) await h.tick(first + m * MINUTE);
+    const tries = h.ct.callsTo("POST", DMS).length;
+    expect(tries).toBe(4);
+
+    await editBreak(breakAt === FIVE ? SIX : FIVE, breakAt === FIVE ? SIX_15 : FIVE + 10 * MINUTE, breakAt + MINUTE, first + 8 * MINUTE);
+    await h.tick(first + 8 * MINUTE);
+    expect(h.ct.callsTo("POST", DMS)).toHaveLength(tries);
+    await h.tick(first + 15 * MINUTE);
+    expect(h.ct.callsTo("POST", DMS)).toHaveLength(tries + 1);
+  });
+
+  it("leaves no Shift open when it's deleted at the same moment as it's moved", async () => {
+    await dayThenBreak();
+    await segment("clock_out", "ta-2", syd(17, 30), SIX);
+    h.beforeBreak = async () => {
+      await editBreak(SIX, undefined, EDITED);
+    };
+    await deleteBreak(EDITED);
+    expect(h.beforeBreak).toBeNull();
+    await h.tick(SIX + GRACE);
+    expect(remindedOf()).toEqual([DAY, "Shift: Tue 6 Oct, 5:30 pm – 6:00 pm"]);
+  });
+
+  it("ends the whole Shift when the one it came from is joined to another at the same moment", async () => {
+    const ONE = syd(13);
+    await brk("admin_add", "br-lunch", LUNCH, ONE);
+    await segment("clock_out", "ta-2", ONE, FIVE);
+    await brk("clock_in", "br-1", FIVE);
+    h.beforeBreak = async () => {
+      await segment("admin_add", "ta-1", START, LUNCH);
+    };
+    await editBreak(SIX, SIX_15);
+    expect(h.beforeBreak).toBeNull();
+    await h.tick(syd(19));
+    await h.tick(syd(19, 30));
+    expect(remindedOf()).toEqual([DAY]);
+  });
+
+  it.each(["break", "clock-out"])("keeps the Shift on its break when the clock-out before it moves too, the %s first", async (first) => {
+    await dayThenBreak();
+    const moved = syd(17, 10);
+    const edits = [
+      () => editBreak(moved, undefined, syd(17, 45)),
+      () => h.webhook({ ...timeActivity({ eventType: "admin_edit", userId: user, id: "ta-1", start: START, end: moved }), eventTimestamp: syd(17, 45) }),
+    ];
+    for (const edit of first === "break" ? edits : edits.reverse()) await edit();
+    await h.tick(syd(19));
+    expect(h.ct.calls).toEqual([]);
+  });
+
+  it("doesn't check a Shift again that was checked already", async () => {
+    await dayThenBreak();
+    await brk("clock_out", "br-1", FIVE, syd(17, 10));
+    await h.tick(syd(17, 40));
+    await editBreak(SIX, SIX_15);
+    await h.tick(syd(19));
+    expect(checks()).toHaveLength(1);
+    expect(h.ct.dms).toHaveLength(1);
+  });
+});
