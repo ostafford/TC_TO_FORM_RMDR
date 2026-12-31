@@ -536,7 +536,7 @@ export class WorkList {
   }
 
   /**
-   * A manual break was deleted: the Shift it started from no longer runs
+   * A manual break was deleted: any Shift it started from no longer runs
    * through it. A break never recorded changes no Shift, but its delete is
    * remembered (#151). A delete older than the break's last delivery changes
    * no Shift either (#155).
@@ -553,7 +553,7 @@ export class WorkList {
 
   /**
    * Change a manual break in one atomic batch, given the break as it was, or
-   * `null` for one not recorded. The Shift it started from is found by that old
+   * `null` for one not recorded. Any Shift it started from is found by that old
    * start, so `change` must do nothing unless the break {@link STILL_STARTS_AT}
    * it. If another delivery moved it in between, both run again (#201).
    */
@@ -632,14 +632,14 @@ export class WorkList {
     pair: { keep: string; fold: string },
     graceSeconds: number,
     now: number,
-    replacing?: { deleted: RecordDelete; start: number; end: number },
+    replacing?: { deleted: RecordDelete; start: number; end: number | null },
   ): Promise<boolean> {
     // Each statement checks again, as either Shift may have changed since: a Reminder claimed, a newer edit, or the kept one gone (#189).
     const still = `${FOLDABLE("?2")}
       AND EXISTS (SELECT 1 FROM shifts WHERE id = ?1 AND deleted_at IS NULL)
       AND (?3 IS NULL OR (
         EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ?3 AND ${NOT_EDITED_SINCE("?4")})
-        AND EXISTS (SELECT 1 FROM shifts WHERE id = ?2 AND start_at = ?5 AND end_at = ?6)))`;
+        AND EXISTS (SELECT 1 FROM shifts WHERE id = ?2 AND start_at = ?5 AND end_at IS ?6)))`;
     const { deleted, start, end } = replacing ?? {};
     const values = [pair.keep, pair.fold, deleted?.timeActivityId ?? null, deleted?.eventAt ?? null, start ?? null, end ?? null];
     const [, , , folded] = await this.db.batch([
@@ -672,7 +672,7 @@ export class WorkList {
    * first, as a Shift of its own, fold that into the segment's Shift, so it
    * gets no second check (#167). Which Shift counts is in ADR-0001. One still
    * open, or on a break, doesn't: its end isn't known, so it may be a different
-   * Shift. No check was made for it, so its own row has its times.
+   * Shift, unless the segment ends at that same break (#202). No check was made for it, so its own row has its times.
    *
    * Before the delete, so the Shift is never left empty in between, and
    * Connecteam's retry of a delete that failed here finds the segment again.
@@ -686,6 +686,9 @@ export class WorkList {
 
   /** Look up a deleted segment's replacement and fold it in, if there is one. `false` when it changed in between. */
   async #tryFoldReplacement(d: RecordDelete, graceSeconds: number, now: number): Promise<boolean> {
+    // With no end, it only gets this far on the break the segment ends at too.
+    const otherEnd = "COALESCE(other.end_at, gone.end_at)";
+    const onSameBreak = `(SELECT COUNT(*) = COUNT(end_at) AND MAX(end_at) = gone.end_at FROM shift_segments WHERE shift_id = other.id)`;
     const pair = await this.db
       .prepare(
         `SELECT gone.shift_id AS keep, other.id AS fold, other.start_at AS start, other.end_at AS end
@@ -695,15 +698,15 @@ export class WorkList {
          JOIN ${COVERED("(SELECT s.user_id FROM shift_segments ss JOIN shifts s ON s.id = ss.shift_id WHERE ss.time_activity_id = ?1)")} covered
            ON covered.id = gone.shift_id
          JOIN shifts other ON other.user_id = gone.user_id AND other.id != gone.shift_id
-           AND other.end_at IS NOT NULL AND other.ended_by_schedule = 0
-         WHERE ${OVERLAP("other.start_at", "other.end_at", "gone")} > 0
-           AND ${MOSTLY_WITHIN("other.start_at", "other.end_at", "covered")} AND ${FOLDABLE("other.id")}
+           AND (other.end_at IS NOT NULL OR ${onSameBreak}) AND other.ended_by_schedule = 0
+         WHERE ${OVERLAP("other.start_at", otherEnd, "gone")} > 0
+           AND ${MOSTLY_WITHIN("other.start_at", otherEnd, "covered")} AND ${FOLDABLE("other.id")}
            AND NOT EXISTS (SELECT 1 FROM shift_segments mate
                            WHERE mate.shift_id = gone.shift_id AND mate.time_activity_id != ?1 AND ${SEGMENT_MOSTLY_WITHIN("mate", "gone")})
-         ORDER BY ${OVERLAP("other.start_at", "other.end_at", "gone")} DESC LIMIT 1`,
+         ORDER BY ${OVERLAP("other.start_at", otherEnd, "gone")} DESC LIMIT 1`,
       )
       .bind(d.timeActivityId, d.eventAt)
-      .first<{ keep: string; fold: string; start: number; end: number }>();
+      .first<{ keep: string; fold: string; start: number; end: number | null }>();
     return !pair || this.#fold(pair, graceSeconds, now, { deleted: d, start: pair.start, end: pair.end });
   }
 
