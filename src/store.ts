@@ -145,10 +145,10 @@ interface BreakStart {
 /** Whether a manual break starts where it did when looked up; `start` is `NULL` for one not recorded then (#201). Both are parameters. */
 const STILL_STARTS_AT = (id: string, start: string) => `(SELECT start_at FROM manual_breaks WHERE time_activity_id = ${id}) IS ${start}`;
 
-/** The user's Shift with a segment ending exactly at `at`, or `NULL`. `userId` and `at` are parameters. */
-const SHIFT_ENDING_AT = (userId: string, at: string) =>
+/** The user's Shifts with a segment ending exactly at `at`: two, while a record and its replacement are both there (#202). `userId` and `at` are parameters. */
+const SHIFTS_ENDING_AT = (userId: string, at: string) =>
   `(SELECT ending.shift_id FROM shift_segments ending JOIN shifts owner ON owner.id = ending.shift_id
-    WHERE owner.user_id = ${userId} AND ending.end_at = ${at} LIMIT 1)`;
+    WHERE owner.user_id = ${userId} AND ending.end_at = ${at})`;
 
 /**
  * Whether a Shift, `worked`, replaces a segment never clocked out of (#196,
@@ -506,10 +506,10 @@ export class WorkList {
   }
 
   /**
-   * Record a manual break (#23): started, ended, added or edited. The Shift
+   * Record a manual break (#23): started, ended, added or edited. A Shift
    * whose last segment ends exactly where it starts stays open while it's
    * open, and ends at its end if no segment resumes there (ADR-0001). When its
-   * start moves, so do the times of the Shift it started from before (#201). A
+   * start moves, so do the times of any Shift it started from before (#201). A
    * delivery older than the last one applied (#83), or than the break's delete
    * (#151), is ignored. One atomic batch, and safe to repeat.
    */
@@ -779,15 +779,14 @@ export class WorkList {
    * A Shift treated as ended at its planned end stays so while it's open; a
    * real end takes over.
    *
-   * A break's Shift is given by where the break starts, and found by the
+   * A break's Shifts are given by where the break starts, and found by the
    * statements themselves: a clock-out saved, or a Shift folded away, since an
    * earlier lookup would be missed (#190).
    */
   #refreshTimes(shift: string | { userId: number; endingAt: number }, graceSeconds: number, now: number): D1PreparedStatement[] {
-    // The Shift's id, from its values as the parameters numbered from `n`.
-    const idFrom = (n: number) => (typeof shift === "string" ? `?${n}` : SHIFT_ENDING_AT(`?${n}`, `?${n + 1}`));
+    // The Shifts' ids, from the values as the parameters numbered from `n`.
+    const idsFrom = (n: number) => (typeof shift === "string" ? `(?${n})` : SHIFTS_ENDING_AT(`?${n}`, `?${n + 1}`));
     const idValues = typeof shift === "string" ? [shift] : [shift.userId, shift.endingAt];
-    const id = idFrom(5);
     const grace = `CASE WHEN shifts.status = 'grace' THEN shifts.grace_ends_at - shifts.end_at ELSE ?1 END`;
     // One already too late stays so with no end, or once 24 hours have passed since it was first known (ADR-0001).
     const tooLate = `(shifts.created_at - shifts.start_at > ?3 OR COALESCE(shifts.created_at - r.end_at > ?2, 0)
@@ -796,8 +795,8 @@ export class WorkList {
       this.db
         .prepare(
           `UPDATE shifts SET start_at = s.start_at
-           FROM (SELECT MIN(start_at) AS start_at FROM shift_segments WHERE shift_id = ${idFrom(1)}) AS s
-           WHERE shifts.id = ${idFrom(1)} AND shifts.status IN (${RETIMED}) AND s.start_at IS NOT NULL`,
+           FROM (SELECT shift_id, MIN(start_at) AS start_at FROM shift_segments WHERE shift_id IN ${idsFrom(1)} GROUP BY shift_id) AS s
+           WHERE shifts.id = s.shift_id AND shifts.status IN (${RETIMED})`,
         )
         .bind(...idValues),
       this.db
@@ -814,16 +813,17 @@ export class WorkList {
              status = CASE WHEN ${tooLate} THEN 'too_late' WHEN r.end_at IS NULL THEN 'open' ELSE 'grace' END,
              ended_by_schedule = 0
            FROM (
-             SELECT CASE
-                      WHEN EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ${id} AND end_at IS NULL) THEN NULL
+             SELECT seg.shift_id,
+                    CASE
+                      WHEN seg.still_open THEN NULL
                       WHEN b.time_activity_id IS NOT NULL THEN b.end_at
                       ELSE seg.last_end END AS end_at
-             FROM (SELECT MAX(end_at) AS last_end FROM shift_segments WHERE shift_id = ${id}) AS seg
-             LEFT JOIN manual_breaks b
-               ON b.start_at = seg.last_end AND b.user_id = (SELECT user_id FROM shifts WHERE id = ${id})
+             FROM (SELECT shift_id, MAX(end_at) AS last_end, MAX(end_at IS NULL) AS still_open
+                   FROM shift_segments WHERE shift_id IN ${idsFrom(5)} GROUP BY shift_id) AS seg
+             JOIN shifts owner ON owner.id = seg.shift_id
+             LEFT JOIN manual_breaks b ON b.start_at = seg.last_end AND b.user_id = owner.user_id
            ) AS r
-           WHERE shifts.id = ${id} AND shifts.status IN (${RETIMED})
-             AND EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ${id})
+           WHERE shifts.id = r.shift_id AND shifts.status IN (${RETIMED})
              -- Treated as ended at its planned end (#24): still open, it stays so ended.
              AND NOT (r.end_at IS NULL AND shifts.ended_by_schedule = 1)`,
         )
