@@ -22,11 +22,15 @@ export const SETTINGS = {
 /** Each database binding and its id in ./wrangler.jsonc. */
 export const DATABASES = { DB: "sandbox-only" };
 
-/** What the pretend Connecteam in ./worker.ts holds: the messages sent, the Compliance Form submissions and the Scheduled Shifts. GET reads it, and PUT adds to it. */
+/** What the pretend Connecteam in ./worker.ts holds: the messages sent, the Compliance Form submissions, the Scheduled Shifts and who's left out. GET reads it, and PUT adds to it. */
 export const CONNECTEAM_PATH = "/sandbox/connecteam";
 
 /** What crosses {@link CONNECTEAM_PATH}, as JSON. */
-export type Held = Pick<FakeConnecteam, "dms" | "posts" | "submissions"> & { scheduledShifts: [string, ScheduledShift][] };
+export type Held = Pick<FakeConnecteam, "dms" | "posts" | "submissions"> & {
+  scheduledShifts: [string, ScheduledShift][];
+  /** The ids of those it doesn't have, though they're in the company: they sit a rehearsal out. */
+  leftOut: number[];
+};
 type ScheduledShift = FakeConnecteam["scheduledShifts"] extends Map<string, infer S> ? S : never;
 
 /** Where the story has someone send the Compliance Form to the pretend Connecteam, in ./worker.ts. */

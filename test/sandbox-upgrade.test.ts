@@ -17,6 +17,7 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
       writeFileSync(join(copy, "migrations/9999_made_up.sql"), "CREATE TABLE made_up (id INTEGER);");
     });
     expect(status, output).toBe(0);
+    expect(output).not.toContain("Left out");
     expect(output).toMatch(/The live app is [0-9a-f]{7}, with \d+ migrations\./);
     expect(output).toMatch(/10:00 PM +The new migrations? runs?: .*9999_made_up\.sql\n/);
     expect(output).toMatch(/\n +\| shifts +8 records before, 8 after\n/);
@@ -96,6 +97,50 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     expect(fails.status).not.toBe(0);
     expect(fails.output).toMatch(/10:05 PM +The new app takes over\n/);
     expect(fails.output).toContain("Priya: the message at 7:00 AM isn't the Escalation Summary naming Mia, Ella, Finn, Hugo.\n| FORMS NOT SENT (4)\n");
+  });
+
+  // Both kinds of #192, together for the same reason.
+  it("leaves out whoever the two stories can't agree on, saying so, and still fails a message nobody meant to change", async () => {
+    const change = (copy: string) => {
+      // Quiet Hours an hour later: Escalations due at 9:30 PM now go out that night, but the live app holds them.
+      replaceIn(join(copy, "src/escalation/quietHours.ts"), "from: 21 * 60", "from: 22 * 60");
+      const company = join(copy, "sandbox/app/company.ts");
+      const [mia, ella, finn] = ["Mia", "Ella", "Finn"].map((name) => `{ at: "9:30 PM", message: "Escalation", about: "${name}", shift: "9:00 am – 5:00 pm" },`);
+      replaceIn(company, '{ at: "7:00 AM tomorrow", message: "Escalation Summary", naming: { Mia: "9:00 am – 5:00 pm" } }', mia!);
+      for (const admin of ["Priya", "Olive"]) {
+        const [before, after] = readFileSync(company, "utf8").split(`firstName: "${admin}"`) as [string, string];
+        const held = '{ at: "7:00 AM tomorrow", message: "Escalation Summary", naming: HELD_FOR_ADMINS }';
+        writeFileSync(company, `${before}firstName: "${admin}"${after.replace(held, `${mia}${ella}${finn}{ at: "7:00 AM tomorrow", message: "Escalation Summary", naming: { Hugo: "9:00 am – 5:00 pm" } }`)}`);
+      }
+      // Someone the live app would remind, though today's story says it shouldn't, and an Admin the live app would message.
+      replaceIn(
+        company,
+        "export const COMPANY: Person[] = [",
+        `export const COMPANY: Person[] = [
+          { userId: 601, firstName: "Zoe", lastName: "Fresh", directManager: "Sam", day: [{ at: "9:00 AM", does: "clocks in" }, { at: "5:00 PM", does: "clocks out" }] },
+          { userId: 602, firstName: "Zane", lastName: "Newcomer", role: "Admin" },`,
+      );
+    };
+    const [passes, fails] = await Promise.all([
+      runInCopy("sandbox:upgrade", change),
+      runInCopy("sandbox:upgrade", (copy) => {
+        change(copy);
+        replaceIn(join(copy, "src/messages/escalation.ts"), "MISSING COMPLIANCE FORMS (", "FORMS NOT SENT (");
+      }),
+    ]);
+
+    expect(passes.status, passes.output).toBe(0);
+    for (const { output } of [passes, fails]) {
+      expect(output).toMatch(
+        /\nLeft out until the next go-live, so their stories aren't tried against the waiting migrations:\n +Zoe: the live commit's story doesn't have them\n +Zane: the live commit's story doesn't have them\n(?: +(?:Mia|Ella|Finn): a message about them moved from one side of 10:05 PM to the other\n){3}\n/,
+      );
+    }
+    expect(passes.output).not.toMatch(/(Zoe|Zane|Mia|Ella|Finn) (gets|clocks)/);
+    expect(passes.output).toMatch(/7:00 AM +Priya and Olive get the Escalation Summary naming Hugo:\n/);
+    expect(passes.output).toMatch(/\nLeft out, so not tried against the waiting migrations: Zoe, Zane, Mia, Ella, Finn\n\n✓/);
+
+    expect(fails.status).not.toBe(0);
+    expect(fails.output).toContain("Priya: the message at 7:00 AM isn't the Escalation Summary naming Hugo.\n| FORMS NOT SENT (1)\n");
   });
 });
 
