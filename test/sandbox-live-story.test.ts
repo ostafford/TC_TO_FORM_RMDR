@@ -98,6 +98,14 @@ describe("what each app should send", () => {
     }
   });
 
+  it("leaves out whoever gets one more or one fewer than before, though a setting has changed too", () => {
+    const once = [mia("5:30 PM"), leo("5:30 PM")];
+    const twice = [{ ...mia("5:30 PM"), gets: [...mia("5:30 PM").gets!, ...mia("7:00 AM tomorrow").gets!] }, leo("5:30 PM")];
+    for (const [live, today] of [[once, twice], [twice, once]] as const) {
+      for (const GRACE of ["30", "31"]) expect(leftOut(story("live", live), story("today", today, { GRACE }))).toEqual({ Mia: "added or dropped" });
+    }
+  });
+
   it("says a message moved when one of several did", () => {
     const gets = (...at: string[]): Person => ({ ...mia(""), gets: at.flatMap((time) => mia(time).gets!) });
     const live = story("live", [gets("1:30 PM", "5:30 PM", "7:00 AM tomorrow"), leo("5:30 PM")]);

@@ -59,7 +59,7 @@ function about({ who, gets }: Due): string[] {
 const whatDecides = ({ gets: _, day = [], ...rest }: Person) => ({ ...rest, day: day.filter((did) => !("note" in did)) });
 
 type Counts = Map<string, { name: string; live: number; new: number }>;
-const NONE = { live: 0, new: 0 };
+const NO_MESSAGES = { live: 0, new: 0 };
 
 /** How many Reminders each person `playing` gets, and how many Escalations about each other, from the live app and from the new one. An Escalation Summary counts as one about each person in it. */
 function countByApp(story: OwnStory, playing: Set<string>, onLiveApp: (at: string) => boolean) {
@@ -105,7 +105,7 @@ export function planRehearsal(live: OwnStory, today: OwnStory, onLiveApp: (at: s
   const [before, after] = [live, today].map((story) => countByApp(story, agreed, onLiveApp)) as [Counts, Counts];
   for (const key of new Set([...after.keys(), ...before.keys()])) {
     const { name } = (after.get(key) ?? before.get(key))!;
-    const [then, now] = [before.get(key) ?? NONE, after.get(key) ?? NONE];
+    const [then, now] = [before.get(key) ?? NO_MESSAGES, after.get(key) ?? NO_MESSAGES];
     const [onLive, onNew] = [now.live - then.live, now.new - then.new];
     if (leftOut.has(name) || (!onLive && !onNew)) continue;
     // More from one app and fewer from the other.
