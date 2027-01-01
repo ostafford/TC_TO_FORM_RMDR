@@ -920,6 +920,27 @@ describe("a break whose start is moved (#201)", () => {
     expect(h.ct.calls).toEqual([]);
   });
 
+  // Each leaves two Shifts ending where the break started (#211).
+  describe.each([
+    ["moved", () => editBreak(SIX, SIX_15)],
+    ["deleted", () => deleteBreak(EDITED)],
+  ])("%s, where a record and its replacement both end", (_, change) => {
+    it.each(["old", "new"])("sends one Reminder, for the replacement, with the %s record saved first", async (first) => {
+      await brk("clock_in", "br-1", FIVE);
+      const records = [
+        () => segment("admin_add", "ta-old", START, FIVE),
+        () => segment("admin_add", "ta-new", syd(9, 30), FIVE),
+      ];
+      for (const save of first === "old" ? records : records.reverse()) await save();
+      await h.tick(FIVE + GRACE);
+      expect(h.ct.calls).toEqual([]);
+      await change();
+      await h.webhook(deletion({ userId: user, id: "ta-old", at: syd(18, 25) }));
+      for (const t of [syd(19), syd(20)]) await h.tick(t);
+      expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:30 am – 5:00 pm"]);
+    });
+  });
+
   it("doesn't check a Shift again that was checked already", async () => {
     await dayThenBreak();
     await brk("clock_out", "br-1", FIVE, syd(17, 10));
