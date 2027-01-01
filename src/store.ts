@@ -145,10 +145,10 @@ interface BreakStart {
 /** Whether a manual break starts where it did when looked up; `start` is `NULL` for one not recorded then (#201). Both are parameters. */
 const STILL_STARTS_AT = (id: string, start: string) => `(SELECT start_at FROM manual_breaks WHERE time_activity_id = ${id}) IS ${start}`;
 
-/** The user's Shift with a segment ending exactly at `at`, or `NULL`. `userId` and `at` are parameters. */
-const SHIFT_ENDING_AT = (userId: string, at: string) =>
+/** The user's Shifts with a segment ending exactly at `at`: two, while a record and its replacement are both there (#202). `userId` and `at` are parameters. */
+const SHIFTS_ENDING_AT = (userId: string, at: string) =>
   `(SELECT ending.shift_id FROM shift_segments ending JOIN shifts owner ON owner.id = ending.shift_id
-    WHERE owner.user_id = ${userId} AND ending.end_at = ${at} LIMIT 1)`;
+    WHERE owner.user_id = ${userId} AND ending.end_at = ${at})`;
 
 /**
  * Whether a Shift, `worked`, replaces a segment never clocked out of (#196,
@@ -506,10 +506,10 @@ export class WorkList {
   }
 
   /**
-   * Record a manual break (#23): started, ended, added or edited. The Shift
+   * Record a manual break (#23): started, ended, added or edited. A Shift
    * whose last segment ends exactly where it starts stays open while it's
    * open, and ends at its end if no segment resumes there (ADR-0001). When its
-   * start moves, so do the times of the Shift it started from before (#201). A
+   * start moves, so do the times of any Shift it started from before (#201). A
    * delivery older than the last one applied (#83), or than the break's delete
    * (#151), is ignored. One atomic batch, and safe to repeat.
    */
@@ -536,7 +536,7 @@ export class WorkList {
   }
 
   /**
-   * A manual break was deleted: the Shift it started from no longer runs
+   * A manual break was deleted: any Shift it started from no longer runs
    * through it. A break never recorded changes no Shift, but its delete is
    * remembered (#151). A delete older than the break's last delivery changes
    * no Shift either (#155).
@@ -553,7 +553,7 @@ export class WorkList {
 
   /**
    * Change a manual break in one atomic batch, given the break as it was, or
-   * `null` for one not recorded. The Shift it started from is found by that old
+   * `null` for one not recorded. Any Shift it started from is found by that old
    * start, so `change` must do nothing unless the break {@link STILL_STARTS_AT}
    * it. If another delivery moved it in between, both run again (#201).
    */
@@ -632,14 +632,14 @@ export class WorkList {
     pair: { keep: string; fold: string },
     graceSeconds: number,
     now: number,
-    replacing?: { deleted: RecordDelete; start: number; end: number },
+    replacing?: { deleted: RecordDelete; start: number; end: number | null },
   ): Promise<boolean> {
     // Each statement checks again, as either Shift may have changed since: a Reminder claimed, a newer edit, or the kept one gone (#189).
     const still = `${FOLDABLE("?2")}
       AND EXISTS (SELECT 1 FROM shifts WHERE id = ?1 AND deleted_at IS NULL)
       AND (?3 IS NULL OR (
         EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ?3 AND ${NOT_EDITED_SINCE("?4")})
-        AND EXISTS (SELECT 1 FROM shifts WHERE id = ?2 AND start_at = ?5 AND end_at = ?6)))`;
+        AND EXISTS (SELECT 1 FROM shifts WHERE id = ?2 AND start_at = ?5 AND end_at IS ?6)))`;
     const { deleted, start, end } = replacing ?? {};
     const values = [pair.keep, pair.fold, deleted?.timeActivityId ?? null, deleted?.eventAt ?? null, start ?? null, end ?? null];
     const [, , , folded] = await this.db.batch([
@@ -672,7 +672,7 @@ export class WorkList {
    * first, as a Shift of its own, fold that into the segment's Shift, so it
    * gets no second check (#167). Which Shift counts is in ADR-0001. One still
    * open, or on a break, doesn't: its end isn't known, so it may be a different
-   * Shift. No check was made for it, so its own row has its times.
+   * Shift, unless the segment ends at that same break (#202). No check was made for it, so its own row has its times.
    *
    * Before the delete, so the Shift is never left empty in between, and
    * Connecteam's retry of a delete that failed here finds the segment again.
@@ -686,6 +686,9 @@ export class WorkList {
 
   /** Look up a deleted segment's replacement and fold it in, if there is one. `false` when it changed in between. */
   async #tryFoldReplacement(d: RecordDelete, graceSeconds: number, now: number): Promise<boolean> {
+    // With no end, it only gets this far on the break the segment ends at too.
+    const otherEnd = "COALESCE(other.end_at, gone.end_at)";
+    const onSameBreak = `(SELECT COUNT(*) = COUNT(end_at) AND MAX(end_at) = gone.end_at FROM shift_segments WHERE shift_id = other.id)`;
     const pair = await this.db
       .prepare(
         `SELECT gone.shift_id AS keep, other.id AS fold, other.start_at AS start, other.end_at AS end
@@ -695,15 +698,15 @@ export class WorkList {
          JOIN ${COVERED("(SELECT s.user_id FROM shift_segments ss JOIN shifts s ON s.id = ss.shift_id WHERE ss.time_activity_id = ?1)")} covered
            ON covered.id = gone.shift_id
          JOIN shifts other ON other.user_id = gone.user_id AND other.id != gone.shift_id
-           AND other.end_at IS NOT NULL AND other.ended_by_schedule = 0
-         WHERE ${OVERLAP("other.start_at", "other.end_at", "gone")} > 0
-           AND ${MOSTLY_WITHIN("other.start_at", "other.end_at", "covered")} AND ${FOLDABLE("other.id")}
+           AND (other.end_at IS NOT NULL OR ${onSameBreak}) AND other.ended_by_schedule = 0
+         WHERE ${OVERLAP("other.start_at", otherEnd, "gone")} > 0
+           AND ${MOSTLY_WITHIN("other.start_at", otherEnd, "covered")} AND ${FOLDABLE("other.id")}
            AND NOT EXISTS (SELECT 1 FROM shift_segments mate
                            WHERE mate.shift_id = gone.shift_id AND mate.time_activity_id != ?1 AND ${SEGMENT_MOSTLY_WITHIN("mate", "gone")})
-         ORDER BY ${OVERLAP("other.start_at", "other.end_at", "gone")} DESC LIMIT 1`,
+         ORDER BY ${OVERLAP("other.start_at", otherEnd, "gone")} DESC LIMIT 1`,
       )
       .bind(d.timeActivityId, d.eventAt)
-      .first<{ keep: string; fold: string; start: number; end: number }>();
+      .first<{ keep: string; fold: string; start: number; end: number | null }>();
     return !pair || this.#fold(pair, graceSeconds, now, { deleted: d, start: pair.start, end: pair.end });
   }
 
@@ -779,15 +782,14 @@ export class WorkList {
    * A Shift treated as ended at its planned end stays so while it's open; a
    * real end takes over.
    *
-   * A break's Shift is given by where the break starts, and found by the
+   * A break's Shifts are given by where the break starts, and found by the
    * statements themselves: a clock-out saved, or a Shift folded away, since an
    * earlier lookup would be missed (#190).
    */
   #refreshTimes(shift: string | { userId: number; endingAt: number }, graceSeconds: number, now: number): D1PreparedStatement[] {
-    // The Shift's id, from its values as the parameters numbered from `n`.
-    const idFrom = (n: number) => (typeof shift === "string" ? `?${n}` : SHIFT_ENDING_AT(`?${n}`, `?${n + 1}`));
+    // The Shifts' ids, from the values as the parameters numbered from `n`.
+    const idsFrom = (n: number) => (typeof shift === "string" ? `(?${n})` : SHIFTS_ENDING_AT(`?${n}`, `?${n + 1}`));
     const idValues = typeof shift === "string" ? [shift] : [shift.userId, shift.endingAt];
-    const id = idFrom(5);
     const grace = `CASE WHEN shifts.status = 'grace' THEN shifts.grace_ends_at - shifts.end_at ELSE ?1 END`;
     // One already too late stays so with no end, or once 24 hours have passed since it was first known (ADR-0001).
     const tooLate = `(shifts.created_at - shifts.start_at > ?3 OR COALESCE(shifts.created_at - r.end_at > ?2, 0)
@@ -796,8 +798,8 @@ export class WorkList {
       this.db
         .prepare(
           `UPDATE shifts SET start_at = s.start_at
-           FROM (SELECT MIN(start_at) AS start_at FROM shift_segments WHERE shift_id = ${idFrom(1)}) AS s
-           WHERE shifts.id = ${idFrom(1)} AND shifts.status IN (${RETIMED}) AND s.start_at IS NOT NULL`,
+           FROM (SELECT shift_id, MIN(start_at) AS start_at FROM shift_segments WHERE shift_id IN ${idsFrom(1)} GROUP BY shift_id) AS s
+           WHERE shifts.id = s.shift_id AND shifts.status IN (${RETIMED})`,
         )
         .bind(...idValues),
       this.db
@@ -814,16 +816,17 @@ export class WorkList {
              status = CASE WHEN ${tooLate} THEN 'too_late' WHEN r.end_at IS NULL THEN 'open' ELSE 'grace' END,
              ended_by_schedule = 0
            FROM (
-             SELECT CASE
-                      WHEN EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ${id} AND end_at IS NULL) THEN NULL
+             SELECT seg.shift_id,
+                    CASE
+                      WHEN seg.still_open THEN NULL
                       WHEN b.time_activity_id IS NOT NULL THEN b.end_at
                       ELSE seg.last_end END AS end_at
-             FROM (SELECT MAX(end_at) AS last_end FROM shift_segments WHERE shift_id = ${id}) AS seg
-             LEFT JOIN manual_breaks b
-               ON b.start_at = seg.last_end AND b.user_id = (SELECT user_id FROM shifts WHERE id = ${id})
+             FROM (SELECT shift_id, MAX(end_at) AS last_end, MAX(end_at IS NULL) AS still_open
+                   FROM shift_segments WHERE shift_id IN ${idsFrom(5)} GROUP BY shift_id) AS seg
+             JOIN shifts owner ON owner.id = seg.shift_id
+             LEFT JOIN manual_breaks b ON b.start_at = seg.last_end AND b.user_id = owner.user_id
            ) AS r
-           WHERE shifts.id = ${id} AND shifts.status IN (${RETIMED})
-             AND EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ${id})
+           WHERE shifts.id = r.shift_id AND shifts.status IN (${RETIMED})
              -- Treated as ended at its planned end (#24): still open, it stays so ended.
              AND NOT (r.end_at IS NULL AND shifts.ended_by_schedule = 1)`,
         )
