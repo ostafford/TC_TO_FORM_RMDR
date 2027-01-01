@@ -1339,6 +1339,139 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       });
     });
 
+    describe("as the part after a break, with the form sent before that part (#208)", () => {
+      const lunch = { start: START + 3 * HOUR, end: START + 3.5 * HOUR };
+      const afternoon = { start: lunch.end + 5 * MINUTE, end: right.end };
+      /** By now every Shift that day has had its check, but the evening's. */
+      const CHECKED = ADDED + 6 * MINUTE + GRACE;
+      const startLunch = () => h.webhook(manualBreak({ eventType: "clock_in", userId: JORDAN.userId, id: "br-1", start: lunch.start }));
+      const endLunch = () => h.webhook(manualBreak({ eventType: "clock_out", userId: JORDAN.userId, id: "br-1", ...lunch }));
+
+      /** 9:00 am to 12:00 pm, a break to 12:30 pm, and a clock-in with no clock-out. */
+      async function work(sentAt: number) {
+        if (sentAt < lunch.start) {
+          await open("ta-am", START);
+          await send(sentAt);
+        }
+        await h.webhook(event("clock_out", { id: "ta-am", start: START, end: lunch.start }));
+        await startLunch();
+        if (sentAt >= lunch.start) await send(sentAt);
+        await endLunch();
+        await open("ta-pm", lunch.end);
+      }
+
+      /** Add the new record and delete the old ones, in that order or the other. */
+      async function replace(order: string, times: { start: number; end: number }, old = ["ta-pm"], schedulerShiftId?: string) {
+        const added = () => h.webhook(event("admin_add", { id: "ta-2", ...times, ...(schedulerShiftId ? { schedulerShiftId } : {}) }), { at: order === "added first" ? at : at + 7 * MINUTE });
+        const at = Math.max(ADDED, times.end + MINUTE);
+        if (order === "added first") await added();
+        for (const id of old) await remove(id, at + 6 * MINUTE);
+        if (order === "deleted first") await added();
+      }
+
+      const ORDERS = ["added first", "deleted first"];
+      const SENT_AT: [string, number][] = [
+        ["during the break", lunch.start + 12 * MINUTE],
+        ["before the break", START + 20 * MINUTE],
+      ];
+      const cases = ORDERS.flatMap((order) => SENT_AT.map(([when, sentAt]) => [order, when, sentAt] as const));
+
+      it.each(cases)("%s, sent %s: counts it for the new part", async (order, _, sentAt) => {
+        await work(sentAt);
+        await replace(order, afternoon);
+        await h.tick(CHECKED);
+        expect(await messaged()).toEqual([]);
+      });
+
+      it.each(
+        cases.flatMap(([order, when, sentAt]) => [
+          [order, when, "ta-am", "ta-pm", sentAt] as const,
+          [order, when, "ta-pm", "ta-am", sentAt] as const,
+        ]),
+      )("%s, sent %s: counts it for one record that replaces both parts, %s deleted before %s", async (order, _, first, second, sentAt) => {
+        await work(sentAt);
+        await replace(order, right, [first, second]);
+        await h.tick(CHECKED);
+        expect(await messaged()).toEqual([]);
+      });
+
+      it.each(ORDERS)("%s: counts it for a new part that begins exactly an hour later", async (order) => {
+        await work(lunch.start + 12 * MINUTE);
+        await replace(order, { start: lunch.end + HOUR, end: END });
+        await h.tick(CHECKED);
+        expect(await messaged()).toEqual([]);
+      });
+
+      describe("with Scheduled Shifts", () => {
+        const SCHEDULED = "6a4765acf53a91b0ea084fb4:74692f68-51e8-4e4e-a8c8-cd4ac8918446";
+        const OTHER = "6a4765acf53a91b0ea084fb4:11112f68-51e8-4e4e-a8c8-cd4ac8918446";
+        const next = { start: lunch.end + 45 * MINUTE, end: END };
+
+        it.each(
+          ORDERS.flatMap((order) => [
+            [order, "another", OTHER, ["Shift: Tue 6 Oct, 1:15 pm – 5:02 pm"]] as const,
+            [order, "the same", SCHEDULED, []] as const,
+            [order, "no", undefined, []] as const,
+          ]),
+        )("%s: a new record within the hour, linked to %s Scheduled Shift", async (order, _, schedulerShiftId, expected) => {
+          h.ct.addScheduler(10);
+          h.ct.addScheduledShift({ schedulerId: 10, id: SCHEDULED, start: START, end: lunch.start, userId: JORDAN.userId });
+          h.ct.addScheduledShift({ schedulerId: 10, id: OTHER, ...next, userId: JORDAN.userId });
+          await h.webhook(event("clock_out", { id: "ta-am", start: START, end: lunch.start, schedulerShiftId: SCHEDULED }));
+          await startLunch();
+          await send(lunch.start + 12 * MINUTE);
+          await endLunch();
+          await h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id: "ta-pm", start: lunch.end, schedulerShiftId: SCHEDULED }));
+          await replace(order, next, ["ta-pm"], schedulerShiftId);
+          await h.tick(CHECKED);
+          expect(reminders()).toEqual(expected);
+        });
+      });
+
+      it("counts it after the new part's Reminder: no Escalation", async () => {
+        await work(lunch.start + 12 * MINUTE);
+        await add("ta-2", afternoon, ADDED);
+        await h.tick(afternoon.end + GRACE);
+        await remove("ta-pm", END + HOUR);
+        expect(await messaged()).toEqual([["Reminder", "Shift: Tue 6 Oct, 12:35 pm – 5:00 pm"]]);
+      });
+
+      it.each(ORDERS)("%s: counts it when the form arrived before the break did", async (order) => {
+        await h.webhook(event("clock_out", { id: "ta-am", start: START, end: lunch.start }));
+        await send(lunch.start + MINUTE);
+        await startLunch();
+        await endLunch();
+        await open("ta-pm", lunch.end);
+        await replace(order, afternoon);
+        await h.tick(CHECKED);
+        expect(await messaged()).toEqual([]);
+      });
+
+      const later = { start: lunch.end + 61 * MINUTE, end: END };
+      it.each(
+        cases.flatMap(([order, when, sentAt]) => [
+          [order, when, "just over an hour later", sentAt, later, "Shift: Tue 6 Oct, 1:31 pm – 5:02 pm"] as const,
+          [order, when, "that evening", sentAt, evening, "Shift: Tue 6 Oct, 6:02 pm – 10:02 pm"] as const,
+          [order, when, "the next day", sentAt, nextDay, "Shift: Wed 7 Oct, 9:00 am – 5:02 pm"] as const,
+        ]),
+      )("%s, sent %s: a different Shift %s still gets its own Reminder", async (order, _, __, sentAt, times, line) => {
+        await work(sentAt);
+        await replace(order, times);
+        await h.tick(Math.max(CHECKED, times.end + 6 * MINUTE + GRACE));
+        expect(reminders()).toEqual([line]);
+      });
+
+      it.each(["first", "last"])("only the right record takes it, with a different Shift there too and the delete %s", async (when) => {
+        await work(lunch.start + 12 * MINUTE);
+        if (when === "first") await remove("ta-pm", ADDED);
+        await add("ta-other", later, ADDED + MINUTE);
+        await add("ta-2", { start: afternoon.start, end: lunch.end + 55 * MINUTE }, ADDED + 2 * MINUTE);
+        if (when === "last") await remove("ta-pm", ADDED + 3 * MINUTE);
+        await h.tick(CHECKED);
+        expect(reminders()).toEqual(["Shift: Tue 6 Oct, 1:31 pm – 5:02 pm"]);
+      });
+    });
+
     it("moves on again when the new one is replaced too", async () => {
       await open("ta-1", START);
       await send(SENT);
