@@ -151,18 +151,25 @@ const SHIFTS_ENDING_AT = (userId: string, at: string) =>
     WHERE owner.user_id = ${userId} AND ending.end_at = ${at})`;
 
 /**
+ * How long after the clock-in of a segment never clocked out of its replacement
+ * may begin, when the delete came first (#207) or the form was sent before that
+ * clock-in (#208). See ADR-0001.
+ */
+const REPLACEMENT_START_SECONDS = 60 * 60;
+
+/**
  * Whether a Shift, `worked`, replaces a segment never clocked out of (#196,
  * ADR-0001). With no end to compare, it goes by its clock-in, `open.start_at`,
  * and by when the form was sent, `sentAt`: the segment lasted at least until
- * then. `shiftStart` is the first clock-in of the segment's Shift.
+ * then. A form sent before that clock-in, earlier in its Shift, doesn't tell how
+ * long it lasted, so the replacement must begin soon after it (#208).
+ * `shiftStart` is the first clock-in of the segment's Shift.
  */
 const REPLACES_OPEN = (worked: string, open: string, shiftStart: string, sentAt: string) =>
-  `(${open}.end_at IS NULL AND ${open}.start_at <= ${sentAt} AND ${worked}.start_at <= ${sentAt} AND ${worked}.end_at > ${open}.start_at
+  `(${open}.end_at IS NULL AND ${worked}.end_at > ${open}.start_at
+    AND IIF(${sentAt} < ${open}.start_at, ${worked}.start_at - ${open}.start_at <= ${REPLACEMENT_START_SECONDS}, ${worked}.start_at <= ${sentAt})
     AND ${worked}.start_at - ${open}.start_at <= ${worked}.end_at - ${worked}.start_at
     AND ${shiftStart} - ${worked}.start_at <= ${worked}.end_at - ${shiftStart})`;
-
-/** When that segment's delete came first, its replacement begins no more than this long after its clock-in (#207, ADR-0001). */
-const REPLACEMENT_START_SECONDS = 60 * 60;
 
 /** How many times a Shift Segment's Shift, its replacement or a manual break is looked up again: each means another delivery changed it meanwhile (#173, #190, #195, #201). */
 const MAX_LOOKUPS = 10;
@@ -727,7 +734,8 @@ export class WorkList {
    */
   #moveCredit(shiftId: string, d: RecordDelete | null, now: number): D1PreparedStatement[] {
     const moving = `user_id = (SELECT user_id FROM shifts WHERE id = ?1) AND credited_submission_id LIKE '${MOVING}%'`;
-    const replacesOpen = `(old.end_at IS NULL AND ${REPLACES_OPEN("worked", "gone", "covered.start_at", "old.credited_sent_at")})`;
+    // A form credited before the open segment's clock-in leaves the Shift with the end it had then, which isn't that segment's (#208).
+    const replacesOpen = `((old.end_at IS NULL OR old.end_at <= gone.start_at) AND ${REPLACES_OPEN("worked", "gone", "covered.start_at", "old.credited_sent_at")})`;
     const unfinished = `SELECT unfinished_start_at, NULL FROM shifts WHERE id = ?1 AND ?2 IS NULL AND unfinished_start_at IS NOT NULL`;
     // On a break begun after the old Shift's last clock-out, its own row has the end it was given, `NULL` for none: no match (#198).
     const workedEnd = `IIF(later.time_activity_id IS NULL, worked.end_at, MAX(worked.end_at, other.end_at))`;
