@@ -161,6 +161,9 @@ const REPLACES_OPEN = (worked: string, open: string, shiftStart: string, sentAt:
     AND ${worked}.start_at - ${open}.start_at <= ${worked}.end_at - ${worked}.start_at
     AND ${shiftStart} - ${worked}.start_at <= ${worked}.end_at - ${shiftStart})`;
 
+/** When that segment's delete came first, its replacement begins no more than this long after its clock-in (#207, ADR-0001). */
+const REPLACEMENT_START_SECONDS = 60 * 60;
+
 /** How many times a Shift Segment's Shift, its replacement or a manual break is looked up again: each means another delivery changed it meanwhile (#173, #190, #195, #201). */
 const MAX_LOOKUPS = 10;
 
@@ -757,6 +760,7 @@ export class WorkList {
                -- Another part keeps the form here, unless it's one from before a segment never clocked out of.
                AND NOT EXISTS (SELECT 1 FROM shift_segments part WHERE part.shift_id = ?1 AND part.time_activity_id IS NOT ?2
                  AND NOT (gone.end_at IS NULL AND part.end_at IS NOT NULL AND part.end_at <= gone.start_at AND worked.end_at > gone.start_at))
+               AND (?2 IS NOT NULL OR worked.start_at - gone.start_at <= ${REPLACEMENT_START_SECONDS})
                AND (${replacesOpen} OR (?2 IS NOT NULL AND ${MOSTLY_WITHIN("worked.start_at", workedEnd, "covered")}))
              ORDER BY IIF(${replacesOpen}, MAX(worked.start_at - gone.start_at, 0), NULL) NULLS LAST,
                ${OVERLAP("worked.start_at", "worked.end_at", "covered")} DESC LIMIT 1

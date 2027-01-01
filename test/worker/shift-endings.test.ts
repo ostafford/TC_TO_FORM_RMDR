@@ -1209,8 +1209,8 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
         await open("ta-1", START);
         await send(SENT);
         await remove("ta-1", DELETED);
-        const rest = { start: START + 90 * MINUTE, end: START + 105 * MINUTE };
-        await add("ta-2a", { start: START + HOUR, end: rest.start }, ADDED);
+        const rest = { start: START + 80 * MINUTE, end: START + 95 * MINUTE };
+        await add("ta-2a", { start: START + 50 * MINUTE, end: rest.start }, ADDED);
         await add("ta-2b", { start: rest.end, end: START + 3 * HOUR }, ADDED);
         await h.webhook(manualBreak({ eventType: "admin_add", userId: JORDAN.userId, id: "br-2", ...rest }), { at: ADDED });
         await h.tick(ADDED + GRACE);
@@ -1224,10 +1224,10 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
         await send(SENT);
         await remove("ta-1", DELETED);
         // Too short to be the replacement, until an Admin corrects its end.
-        await add("ta-2", { start: START + 2 * HOUR, end: START + 3 * HOUR }, ADDED);
+        await add("ta-2", { start: START + 50 * MINUTE, end: START + 80 * MINUTE }, ADDED);
         await h.tick(ADDED + GRACE);
         expect([...h.ct.tasks.values()].map((t) => t.status)).not.toContain("completed");
-        await h.webhook({ ...event("admin_edit", { id: "ta-2", start: START + 2 * HOUR, end: END }), eventTimestamp: END + HOUR });
+        await h.webhook({ ...event("admin_edit", { id: "ta-2", start: START + 50 * MINUTE, end: END }), eventTimestamp: END + HOUR });
         await h.tick(END + HOUR + MINUTE);
         expect([...h.ct.tasks.values()].map((t) => t.status)).toEqual(["completed"]);
       });
@@ -1268,6 +1268,29 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
           await h.webhook(event("clock_out", { id: "ta-other", ...evening }));
           await h.tick(evening.end + GRACE);
           expect(reminders()).toEqual(["Shift: Tue 6 Oct, 6:02 pm – 10:02 pm"]);
+        });
+
+        it.each([
+          ["a corrected clock-in", START + 5 * MINUTE],
+          ["the same clock-in", START],
+        ])("added before the right one, which has %s", async (_, start) => {
+          await open("ta-1", START);
+          await send(SENT);
+          await remove("ta-1", DELETED);
+          await add("ta-other", { start: START + 3.5 * HOUR, end: END }, ADDED);
+          await add("ta-2", { start, end: START + 3 * HOUR }, ADDED + MINUTE);
+          await h.tick(ADDED + GRACE);
+          expect(reminders()).toEqual(["Shift: Tue 6 Oct, 12:30 pm – 5:02 pm"]);
+        });
+
+        it("that afternoon and evening, longer than the time since the open one's clock-in", async () => {
+          const late = { start: START + 5 * HOUR, end: START + 13 * HOUR };
+          await open("ta-1", START);
+          await send(END + 28 * MINUTE);
+          await remove("ta-1", END + 38 * MINUTE);
+          await add("ta-other", late, late.end + MINUTE);
+          await h.tick(late.end + GRACE);
+          expect(reminders()).toEqual(["Shift: Tue 6 Oct, 2:00 pm – 10:00 pm"]);
         });
 
         it("added after the right one, which took it", async () => {
