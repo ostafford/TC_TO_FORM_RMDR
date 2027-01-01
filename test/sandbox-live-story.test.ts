@@ -1,6 +1,6 @@
 /** Who takes part in a go-live planRehearsal, and which story each app is held to (#182, #192), when today's company or settings aren't the live commit's. */
 import { describe, expect, it } from "vitest";
-import type { Person } from "../sandbox/app/company.js";
+import type { Gets, Person } from "../sandbox/app/company.js";
 import { planRehearsal, type OwnStory } from "../sandbox/app/live-story.js";
 
 const words = (story: string): OwnStory["expected"] => (who, gets, at) => ({ at, to: who.firstName, name: gets.message, words: [story] });
@@ -55,14 +55,14 @@ describe("what each app should send", () => {
 
   it("leaves out someone whose day has changed, whichever app would have sent it, and someone gone", () => {
     const live = story("live", [mia("5:30 PM"), leo("1:30 PM"), { ...leo("5:30 PM"), userId: 4, firstName: "Ava" }, priya(["Mia", "9:30 PM"], ["Leo", "5:30 PM"], ["Ava", "9:30 PM"])]);
-    const today = story("today", [mia("6:30 PM", "6:00 PM"), { ...leo("5:30 PM"), userId: 4, firstName: "Ava" }, priyaAt7("Mia")]);
+    const today = story("today", [mia("6:30 PM", "6:00 PM"), { ...leo("5:30 PM"), userId: 4, firstName: "Ava" }, priya(["Mia", "10:30 PM"], ["Ava", "9:30 PM"])]);
     expect(told(live, today)).toEqual(["Ava at 5:30 PM, live", "Priya about Ava at 9:30 PM, live"]);
     expect(leftOut(live, today)).toEqual({ Mia: "changed" });
   });
 
   it("keeps the others in an Escalation Summary that names someone left out, and drops one left with nobody", () => {
     const sam = (...names: string[]) => ({ ...priyaAt7(...names), userId: 5, firstName: "Sam" });
-    const live = story("live", [mia("5:30 PM"), priyaAt7("Mia"), sam("Mia")]);
+    const live = story("live", [mia("5:30 PM"), priyaAt7("Mia"), { ...sam(), gets: [] }]);
     const today = story("today", [mia("5:30 PM"), leo("5:30 PM"), priyaAt7("Mia", "Leo"), sam("Leo")]);
     expect(told(live, today)).toEqual(["Mia at 5:30 PM, live", "Priya naming Mia at 7:00 AM tomorrow, today"]);
   });
@@ -81,16 +81,47 @@ describe("what each app should send", () => {
     expect(leftOut(story("live", [mia("5:30 PM"), leo("5:30 PM")]), story("today", [mia("10:10 PM"), leo("5:30 PM")], { GRACE: "31" }))).toEqual({ Mia: "moved" });
   });
 
-  it("keeps someone whose message is only added or dropped, so it's still checked", () => {
-    const one = mia("5:30 PM");
-    const two: Person = { ...one, gets: [...one.gets!, ...mia("7:00 AM tomorrow").gets!] };
-    expect(leftOut(story("live", [one]), story("today", [two]))).toEqual({});
-    expect(told(story("live", [one]), story("today", [two]))).toEqual(["Mia at 5:30 PM, live", "Mia at 7:00 AM tomorrow, today"]);
-    expect(leftOut(story("live", [two]), story("today", [one]))).toEqual({});
-    // One of several that moves is still a move.
-    const three: Person = { ...one, gets: [...mia("1:30 PM").gets!, ...two.gets!] };
-    const later: Person = { ...one, gets: [...two.gets!, ...mia("7:00 AM tomorrow").gets!] };
-    expect(leftOut(story("live", [three, leo("5:30 PM")]), story("today", [later, leo("5:30 PM")]))).toEqual({ Mia: "moved" });
+  it("leaves out whoever a message is about when it's added or dropped, on either app", () => {
+    const one = [mia("5:30 PM"), leo("5:30 PM"), priyaAt7("Mia", "Leo")];
+    const others = ["Leo at 5:30 PM, live", "Priya naming Leo at 7:00 AM tomorrow, today"];
+    const without: Person[][] = [
+      // Nothing for her, her Reminder only, and the Escalation only.
+      [{ ...mia("5:30 PM"), gets: [] }, leo("5:30 PM"), priyaAt7("Leo")],
+      [mia("5:30 PM"), leo("5:30 PM"), priyaAt7("Leo")],
+      [{ ...mia("5:30 PM"), gets: [] }, leo("5:30 PM"), priyaAt7("Mia", "Leo")],
+    ];
+    for (const two of without) {
+      for (const [live, today] of [[one, two], [two, one]] as const) {
+        expect(leftOut(story("live", live), story("today", today))).toEqual({ Mia: "added or dropped" });
+        expect(told(story("live", live), story("today", today))).toEqual(others);
+      }
+    }
+  });
+
+  it("leaves out whoever gets one more or one fewer than before, though a setting has changed too", () => {
+    const once = [mia("5:30 PM"), leo("5:30 PM")];
+    const twice = [{ ...mia("5:30 PM"), gets: [...mia("5:30 PM").gets!, ...mia("7:00 AM tomorrow").gets!] }, leo("5:30 PM")];
+    for (const [live, today] of [[once, twice], [twice, once]] as const) {
+      for (const GRACE of ["30", "31"]) expect(leftOut(story("live", live), story("today", today, { GRACE }))).toEqual({ Mia: "added or dropped" });
+    }
+  });
+
+  it("says a message moved when one of several did", () => {
+    const gets = (...at: string[]): Person => ({ ...mia(""), gets: at.flatMap((time) => mia(time).gets!) });
+    const live = story("live", [gets("1:30 PM", "5:30 PM", "7:00 AM tomorrow"), leo("5:30 PM")]);
+    const today = story("today", [gets("5:30 PM", "7:00 AM tomorrow", "7:00 AM tomorrow"), leo("5:30 PM")]);
+    expect(leftOut(live, today)).toEqual({ Mia: "moved" });
+  });
+
+  it("keeps whoever a message is about when only who it's to has joined, left or changed", () => {
+    const zane = (gets: Gets[]): Person => ({ ...priya(), userId: 6, firstName: "Zane", gets });
+    const same = [mia("5:30 PM"), priyaAt7("Mia")];
+    const withZane = [...same, zane(priyaAt7("Mia").gets!)];
+    expect(leftOut(story("live", same), story("today", withZane))).toEqual({ Zane: "new" });
+    expect(leftOut(story("live", withZane), story("today", same))).toEqual({});
+    const { role: _, ...staff } = zane([]);
+    expect(leftOut(story("live", withZane), story("today", [...same, staff]))).toEqual({ Zane: "changed" });
+    expect(told(story("live", withZane), story("today", [...same, staff]))).toEqual(["Mia at 5:30 PM, live", "Priya naming Mia at 7:00 AM tomorrow, today"]);
   });
 
   it("refuses to rehearse when that leaves no message to check", () => {

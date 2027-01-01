@@ -128,14 +128,17 @@ was.
    migrations lose a record or change a value there. It can't tell for a table it
    shows with 0 records before. Until the new app takes over, messages are checked
    against the live commit's own story, so new wording passes. It leaves out
-   anyone new, anyone whose day changed, and anyone a message is about that moved
-   from one side of 10:05 PM to the other, and names them. Their stories aren't
-   tried against the waiting migrations until step 2 is done, so read that list
-   before going live. If Priya, Sam or Olive is on it, fewer webhooks reach the
-   apps after the migrations too. It stops with an error if nobody with a message
-   is left, or if every Admin is left out, as Escalations then have nobody to go
-   to. It can also still fail for a fix that adds or drops a message about someone
-   whose day hasn't changed.
+   anyone new, anyone whose day changed, and anyone who has a message about them
+   added, dropped or moved from one side of 10:05 PM to the other, and says who and
+   why. Until step 2 is done, their stories aren't tried against the waiting
+   migrations, and the new app's messages about them aren't checked. So read that
+   list before going live. If Priya, Sam or Olive is on it, fewer webhooks reach the
+   apps after the migrations too. If everyone an Escalation is about is on it, no
+   Escalation is tried across the go-live. It stops with an error in two cases:
+   - Nobody with a message is left, such as after a fix that adds a message for
+     everyone.
+   - Every Admin is left out, as Escalations then have nobody to go to. Changing one
+     Admin's entry at a time avoids this: do a go-live and step 2 before the next.
 2. After it, put the commit you deployed (`git rev-parse HEAD`) in
    [`sandbox/app/live.ts`](../sandbox/app/live.ts), through a pull request.
    Otherwise the next rehearsal starts from the wrong app.

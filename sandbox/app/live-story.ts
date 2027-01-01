@@ -40,7 +40,7 @@ export async function loadLiveStory(checkout: string, company: Person[]): Promis
 
 export const allDue = ({ company, expected }: OwnStory): Due[] => company.flatMap((who) => (who.gets ?? []).map((gets) => ({ who, gets, expected })));
 
-export type Why = "new" | "changed" | "moved";
+export type Why = "new" | "changed" | "moved" | "added or dropped";
 
 /** Whose Shifts a message is about. */
 function about({ who, gets }: Due): string[] {
@@ -58,10 +58,13 @@ function about({ who, gets }: Due): string[] {
 /** All that decides what someone gets, without what the story says they get. */
 const whatDecides = ({ gets: _, day = [], ...rest }: Person) => ({ ...rest, day: day.filter((did) => !("note" in did)) });
 
-/** How many Reminders each person gets, and how many Escalations about each other person, from the live app and from the new one. An Escalation Summary counts as one about each person in it. */
-function countByApp(story: OwnStory, onLiveApp: (at: string) => boolean) {
-  const counts = new Map<string, { name: string; live: number; new: number }>();
-  for (const due of allDue(story)) {
+type Counts = Map<string, { name: string; live: number; new: number }>;
+const NO_MESSAGES = { live: 0, new: 0 };
+
+/** How many Reminders each person `playing` gets, and how many Escalations about each other, from the live app and from the new one. An Escalation Summary counts as one about each person in it. */
+function countByApp(story: OwnStory, playing: Set<string>, onLiveApp: (at: string) => boolean) {
+  const counts: Counts = new Map();
+  for (const due of allDue(story).flatMap((d) => among(playing, d))) {
     for (const name of about(due)) {
       const kind = due.gets.message.endsWith("Reminder") ? "Reminder" : "Escalation";
       const key = `${kind} to ${due.who.firstName} about ${name}`;
@@ -96,13 +99,19 @@ export function planRehearsal(live: OwnStory, today: OwnStory, onLiveApp: (at: s
     if (!then) leftOut.set(now.firstName, "new");
     else if (!isDeepStrictEqual(whatDecides(then), whatDecides(now))) leftOut.set(now.firstName, "changed");
   }
-  const before = countByApp(live, onLiveApp);
-  for (const [key, now] of countByApp(today, onLiveApp)) {
-    const then = before.get(key);
-    // More from one app and fewer from the other. One only added or dropped is still checked.
-    if (then && (now.live - then.live) * (now.new - then.new) < 0 && !leftOut.has(now.name)) leftOut.set(now.name, "moved");
+  const stillIn = () => new Set(today.company.map((p) => p.firstName).filter((name) => !leftOut.has(name)));
+  // Only between those still in: a new Admin's Escalations would otherwise leave out everyone they're about.
+  const agreed = stillIn();
+  const [before, after] = [live, today].map((story) => countByApp(story, agreed, onLiveApp)) as [Counts, Counts];
+  for (const key of new Set([...after.keys(), ...before.keys()])) {
+    const { name } = (after.get(key) ?? before.get(key))!;
+    const [then, now] = [before.get(key) ?? NO_MESSAGES, after.get(key) ?? NO_MESSAGES];
+    const [onLive, onNew] = [now.live - then.live, now.new - then.new];
+    if (leftOut.has(name) || (!onLive && !onNew)) continue;
+    // More from one app and fewer from the other.
+    leftOut.set(name, onLive * onNew < 0 ? "moved" : "added or dropped");
   }
-  const playing = new Set(today.company.map((p) => p.firstName).filter((name) => !leftOut.has(name)));
+  const playing = stillIn();
 
   // It may not know a kind of message the sandbox has only since learned to check.
   const inLiveWords: OwnStory["expected"] = (...args) => live.expected(...args) ?? today.expected(...args);
