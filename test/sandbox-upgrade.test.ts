@@ -142,6 +142,32 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     expect(fails.status).not.toBe(0);
     expect(fails.output).toContain("Priya: the message at 7:00 AM isn't the Escalation Summary naming Hugo.\n| FORMS NOT SENT (1)\n");
   });
+
+  it("leaves out someone whose messages a fix dropped, though their day is the same, and still fails a message nobody meant to change", async () => {
+    const change = (copy: string) => {
+      // The new app ignores a Shift an Admin adds back, so Hugo gets nothing and nobody hears about him.
+      replaceIn(join(copy, "src/webhook/timeActivity.ts"), '"auto_clock_out", "admin_add"', '"auto_clock_out"');
+      const company = join(copy, "sandbox/app/company.ts");
+      replaceIn(company, 'gets: [{ at: "7:01 PM", message: "Reminder", shift: "9:00 am – 5:00 pm" }],', "gets: [],");
+      replaceIn(company, '  Hugo: "9:00 am – 5:00 pm",\n', "");
+    };
+    const [passes, fails] = await Promise.all([
+      runInCopy("sandbox:upgrade", change),
+      runInCopy("sandbox:upgrade", (copy) => {
+        change(copy);
+        replaceIn(join(copy, "src/messages/escalation.ts"), "MISSING COMPLIANCE FORMS (", "FORMS NOT SENT (");
+      }),
+    ]);
+
+    expect(passes.status, passes.output).toBe(0);
+    expect(passes.output).toMatch(/\nLeft out until the next go-live, [^\n]*:\n +Hugo: a message about them was added or dropped\n\n/);
+    expect(passes.output).not.toMatch(/Hugo (gets|clocks)/);
+    expect(passes.output).toMatch(/7:00 AM +Priya and Olive get the Escalation Summary naming Mia, Ella, Finn:\n/);
+    expect(passes.output).toMatch(/\nLeft out, so not tried against the waiting migrations: Hugo\n\n✓/);
+
+    expect(fails.status).not.toBe(0);
+    expect(fails.output).toContain("Priya: the message at 7:00 AM isn't the Escalation Summary naming Mia, Ella, Finn.\n| FORMS NOT SENT (3)\n");
+  });
 });
 
 it("goes live with no migration waiting", { timeout: 30_000 }, async () => {

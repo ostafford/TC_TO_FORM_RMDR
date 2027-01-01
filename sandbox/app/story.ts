@@ -131,6 +131,7 @@ const WHY: Record<Why, (until: string) => string> = {
   new: () => "the live commit's story doesn't have them",
   changed: () => "their day isn't as in the live commit's story",
   moved: (until) => `a message about them moved from one side of ${until} to the other`,
+  "added or dropped": () => "a message about them was added or dropped",
 };
 
 /** Plays the whole company's day and night, saying each step. Throws if anyone's messages aren't as their entry says. */
