@@ -719,8 +719,8 @@ export class WorkList {
    * Shift that is, is in ADR-0001. Part of the delete's own batch, so no edit or
    * credit can land in between.
    *
-   * With no delete (`null`), for the Shift's segment never clocked out of that
-   * was deleted earlier ({@link #creditReplacements}, #207).
+   * With no delete (`null`, so `?2` is `NULL`), it's for the Shift's segment
+   * never clocked out of that was deleted earlier ({@link #creditReplacements}, #207).
    */
   #moveCredit(shiftId: string, d: RecordDelete | null, now: number): D1PreparedStatement[] {
     const moving = `user_id = (SELECT user_id FROM shifts WHERE id = ?1) AND credited_submission_id LIKE '${MOVING}%'`;
@@ -911,7 +911,7 @@ export class WorkList {
            WHERE time_activity_id = ?1 AND shift_id = ?3 AND end_at IS NOT NULL AND ${NOT_EDITED_SINCE("?2")}`,
         )
         .bind(d.timeActivityId, d.eventAt, known.shift_id),
-      // A finished record that ran past that clock-in had taken the segment's place, so its own times count from now on.
+      // Forgotten once a finished record that took its place is deleted too (ADR-0001).
       this.db
         .prepare(
           `UPDATE shifts SET unfinished_start_at = CASE

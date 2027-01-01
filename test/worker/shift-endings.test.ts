@@ -899,6 +899,9 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
     const ADDED = END + 8 * MINUTE;
     const open = (id: string, start: number) => h.webhook(timeActivity({ eventType: "clock_in", userId: JORDAN.userId, id, start }));
     const send = (sentAt: number, at = sentAt) => h.webhook(formSubmission(submitted(sentAt)), { at });
+    const evening = { start: END + HOUR, end: END + 5 * HOUR };
+    const nextDay = { start: START + 24 * HOUR, end: END + 24 * HOUR };
+    const reminders = () => h.ct.dms.filter((d) => d.userId === JORDAN.userId).map((d) => d.text.match(/Shift: .*/)?.[0]);
     /** Who was messaged about which Shift, by the next morning. */
     async function messaged() {
       await h.tick(NEXT_MORNING);
@@ -991,15 +994,12 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
     });
 
     describe("leaves the form alone for a different Shift", () => {
-      const evening = { start: END + HOUR, end: END + 5 * HOUR };
-      const nextDay = { start: START + 24 * HOUR, end: END + 24 * HOUR };
       const EVENING = "Shift: Tue 6 Oct, 6:02 pm – 10:02 pm";
       // Longer than the time since the open record's clock-in, so only when the form was sent tells it apart.
       const afternoon = { start: START + 4 * HOUR, end: END };
       const AFTERNOON = "Shift: Tue 6 Oct, 1:00 pm – 5:02 pm";
       const NOON = START + 3 * HOUR;
       const NEXT_DAY = "Shift: Wed 7 Oct, 9:00 am – 5:02 pm";
-      const reminders = () => h.ct.dms.filter((d) => d.userId === JORDAN.userId).map((d) => d.text.match(/Shift: .*/)?.[0]);
 
       it.each([
         ["that afternoon", afternoon, AFTERNOON, NOON, NOON],
@@ -1128,26 +1128,27 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
         expect(await messaged()).toEqual([]);
       });
 
-      it.each([
-        ["before its check", []],
-        ["after its Reminder", [["Reminder", "Shift: Tue 6 Oct, 9:05 am – 5:00 pm"]]],
-      ])("counts it when both are handled at the same moment, %s", async (when, expected) => {
+      it("counts it when both are handled at the same moment", async () => {
         await open("ta-1", START);
         await send(SENT);
-        if (when === "before its check") {
-          h.beforeRecord = async () => void (await remove("ta-1", DELETED));
-          await add("ta-2", right, ADDED);
-        } else {
-          h.beforeRecord = async () => void (await remove("ta-1", DELETED));
-          h.failSql = /unfinished_start_at IS NOT NULL AND credited/;
-          await add("ta-2", right, ADDED).catch(() => {});
-          await h.tick(right.end + GRACE);
-          h.failSql = null;
-          // Connecteam sends the one that failed again.
-          await add("ta-2", right, END + HOUR);
-        }
-        await h.tick(END + HOUR + MINUTE);
-        expect(await messaged()).toEqual(expected);
+        h.beforeRecord = async () => void (await remove("ta-1", DELETED));
+        await add("ta-2", right, ADDED);
+        await h.tick(right.end + GRACE + MINUTE);
+        expect(await messaged()).toEqual([]);
+      });
+
+      it("counts it after the new one's Reminder, when Connecteam re-sends an add that failed halfway", async () => {
+        await open("ta-1", START);
+        await send(SENT);
+        h.beforeRecord = async () => {
+          await remove("ta-1", DELETED);
+          h.failSql = /unfinished_start_at/;
+        };
+        await add("ta-2", right, ADDED).catch(() => {});
+        await h.tick(right.end + GRACE);
+        h.failSql = null;
+        await add("ta-2", right, END + HOUR);
+        expect(await messaged()).toEqual([["Reminder", "Shift: Tue 6 Oct, 9:05 am – 5:00 pm"]]);
       });
 
       describe("and is the part after a break", () => {
@@ -1243,10 +1244,6 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
       });
 
       describe("leaves the form alone for a different Shift", () => {
-        const reminders = () => h.ct.dms.filter((d) => d.userId === JORDAN.userId).map((d) => d.text.match(/Shift: .*/)?.[0]);
-        const evening = { start: END + HOUR, end: END + 5 * HOUR };
-        const nextDay = { start: START + 24 * HOUR, end: END + 24 * HOUR };
-
         it.each([
           ["later that day", evening, "Shift: Tue 6 Oct, 6:02 pm – 10:02 pm", SENT],
           ["later that day, with the form sent during it", evening, "Shift: Tue 6 Oct, 6:02 pm – 10:02 pm", evening.end - 5 * MINUTE],
@@ -1283,12 +1280,12 @@ describe("a Shift replaced by a new record with an earlier start (#167)", () => 
           expect(reminders()).toEqual(["Shift: Tue 6 Oct, 11:00 am – 5:02 pm"]);
         });
 
-        it.each(["still there", "deleted too"])("when the right one had the same clock-in, so is in the old Shift, and is %s", async (right) => {
+        it.each(["still there", "deleted too"])("when the right one had the same clock-in, so is in the old Shift, and is %s", async (fate) => {
           await open("ta-1", START);
           await send(SENT);
           await remove("ta-1", DELETED);
           await add("ta-2", { start: START, end: END }, ADDED);
-          if (right === "deleted too") await remove("ta-2", ADDED + MINUTE);
+          if (fate === "deleted too") await remove("ta-2", ADDED + MINUTE);
           const other = { start: START + 4.5 * HOUR, end: START + 13 * HOUR };
           await add("ta-other", other, other.end + MINUTE);
           await h.tick(other.end + GRACE);

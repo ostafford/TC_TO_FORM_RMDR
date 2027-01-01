@@ -3,5 +3,6 @@
 --
 -- The clock-in of a deleted Shift Segment that had no end, when a submission
 -- already counted for its Shift. `deleted_segments` keeps only finished ones.
--- NULL: none, or deleted before this migration.
+-- NULL: none, deleted before this migration, or its finished replacement was
+-- deleted too, whose own times count instead.
 ALTER TABLE shifts ADD COLUMN unfinished_start_at INTEGER;
