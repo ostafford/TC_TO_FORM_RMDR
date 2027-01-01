@@ -734,8 +734,10 @@ export class WorkList {
    */
   #moveCredit(shiftId: string, d: RecordDelete | null, now: number): D1PreparedStatement[] {
     const moving = `user_id = (SELECT user_id FROM shifts WHERE id = ?1) AND credited_submission_id LIKE '${MOVING}%'`;
-    // A form credited before the open segment's clock-in leaves the Shift with the end it had then, which isn't that segment's (#208).
-    const replacesOpen = `((old.end_at IS NULL OR old.end_at <= gone.start_at) AND ${REPLACES_OPEN("worked", "gone", "covered.start_at", "old.credited_sent_at")})`;
+    // With the form sent before the open segment's clock-in, a different Scheduled Shift is all that tells a different Shift soon after it apart (#208).
+    const otherScheduled = `(old.credited_sent_at < gone.start_at AND IFNULL(other.scheduler_shift_id != old.scheduler_shift_id, 0))`;
+    // An end at or before the open segment's clock-in isn't that segment's: the form was credited before it (#208).
+    const replacesOpen = `((old.end_at IS NULL OR old.end_at <= gone.start_at) AND NOT ${otherScheduled} AND ${REPLACES_OPEN("worked", "gone", "covered.start_at", "old.credited_sent_at")})`;
     const unfinished = `SELECT unfinished_start_at, NULL FROM shifts WHERE id = ?1 AND ?2 IS NULL AND unfinished_start_at IS NOT NULL`;
     // On a break begun after the old Shift's last clock-out, its own row has the end it was given, `NULL` for none: no match (#198).
     const workedEnd = `IIF(later.time_activity_id IS NULL, worked.end_at, MAX(worked.end_at, other.end_at))`;
