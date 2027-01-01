@@ -402,6 +402,7 @@ export class WorkList {
       if (i === MAX_LOOKUPS) throw new Error("a Shift Segment's Shift kept changing while it was saved");
     }
     await this.#joinAcrossBreaks(w.userId, graceSeconds, opts.now);
+    await this.#creditReplacements(w.userId, opts.now);
   }
 
   /** Look up a segment's Shift and save it there. `false`, with the segment not saved, when that stopped being its Shift in between. */
@@ -533,6 +534,7 @@ export class WorkList {
         : []),
     ]);
     await this.#joinAcrossBreaks(w.userId, graceSeconds, opts.now);
+    await this.#creditReplacements(w.userId, opts.now);
   }
 
   /**
@@ -716,10 +718,14 @@ export class WorkList {
    * its replacement instead, if that still needs one. Which
    * Shift that is, is in ADR-0001. Part of the delete's own batch, so no edit or
    * credit can land in between.
+   *
+   * With no delete (`null`), for the Shift's segment never clocked out of that
+   * was deleted earlier ({@link #creditReplacements}, #207).
    */
-  #moveCredit(shiftId: string, d: RecordDelete, now: number): D1PreparedStatement[] {
+  #moveCredit(shiftId: string, d: RecordDelete | null, now: number): D1PreparedStatement[] {
     const moving = `user_id = (SELECT user_id FROM shifts WHERE id = ?1) AND credited_submission_id LIKE '${MOVING}%'`;
     const replacesOpen = `(old.end_at IS NULL AND ${REPLACES_OPEN("worked", "gone", "covered.start_at", "old.credited_sent_at")})`;
+    const unfinished = `SELECT unfinished_start_at, NULL FROM shifts WHERE id = ?1 AND ?2 IS NULL AND unfinished_start_at IS NOT NULL`;
     // On a break begun after the old Shift's last clock-out, its own row has the end it was given, `NULL` for none: no match (#198).
     const workedEnd = `IIF(later.time_activity_id IS NULL, worked.end_at, MAX(worked.end_at, other.end_at))`;
     return [
@@ -729,12 +735,17 @@ export class WorkList {
            FROM (
              SELECT other.id, old.credited_submission_id AS submission, old.credited_at, old.credited_sent_at
              FROM shifts old
-             JOIN shift_segments gone ON gone.shift_id = old.id AND gone.time_activity_id = ?2
+             JOIN (SELECT start_at, end_at FROM shift_segments
+                   WHERE shift_id = ?1 AND time_activity_id = ?2 AND ${NOT_EDITED_SINCE("?3")}
+                   UNION ALL
+                   ${unfinished}) gone
              JOIN (SELECT MIN(start_at) AS start_at, MAX(end_at) AS end_at FROM (
                      SELECT ss.start_at, COALESCE(ss.end_at, s.end_at) AS end_at
                      FROM shift_segments ss JOIN shifts s ON s.id = ss.shift_id WHERE ss.shift_id = ?1
                      UNION ALL
-                     SELECT start_at, end_at FROM deleted_segments WHERE shift_id = ?1 AND taken_by IS NULL)) covered
+                     SELECT start_at, end_at FROM deleted_segments WHERE shift_id = ?1 AND taken_by IS NULL
+                     UNION ALL
+                     ${unfinished})) covered
              JOIN shifts other ON other.user_id = old.user_id AND other.status IN (${NEEDS_FORM})
                AND other.deleted_at IS NULL AND other.credited_submission_id IS NULL
              JOIN (SELECT ss.shift_id, MIN(ss.start_at) AS start_at, MAX(ss.end_at) AS end_at
@@ -743,17 +754,16 @@ export class WorkList {
                    GROUP BY ss.shift_id HAVING COUNT(*) = COUNT(ss.end_at)) worked ON worked.shift_id = other.id
              LEFT JOIN manual_breaks later ON later.user_id = old.user_id AND later.start_at = worked.end_at AND later.start_at > covered.end_at
              WHERE old.id = ?1 AND old.credited_submission_id IS NOT NULL
-               AND EXISTS (SELECT 1 FROM shift_segments WHERE time_activity_id = ?2 AND ${NOT_EDITED_SINCE("?3")})
                -- Another part keeps the form here, unless it's one from before a segment never clocked out of.
-               AND NOT EXISTS (SELECT 1 FROM shift_segments part WHERE part.shift_id = ?1 AND part.time_activity_id != ?2
+               AND NOT EXISTS (SELECT 1 FROM shift_segments part WHERE part.shift_id = ?1 AND part.time_activity_id IS NOT ?2
                  AND NOT (gone.end_at IS NULL AND part.end_at IS NOT NULL AND part.end_at <= gone.start_at AND worked.end_at > gone.start_at))
-               AND (${replacesOpen} OR ${MOSTLY_WITHIN("worked.start_at", workedEnd, "covered")})
+               AND (${replacesOpen} OR (?2 IS NOT NULL AND ${MOSTLY_WITHIN("worked.start_at", workedEnd, "covered")}))
              ORDER BY IIF(${replacesOpen}, MAX(worked.start_at - gone.start_at, 0), NULL) NULLS LAST,
                ${OVERLAP("worked.start_at", "worked.end_at", "covered")} DESC LIMIT 1
            ) AS f
            WHERE shifts.id = f.id`,
         )
-        .bind(shiftId, d.timeActivityId, d.eventAt),
+        .bind(shiftId, d?.timeActivityId ?? null, d?.eventAt ?? null),
       this.db
         .prepare(`UPDATE shifts SET credited_submission_id = NULL WHERE id = ?1 AND EXISTS (SELECT 1 FROM shifts WHERE ${moving})`)
         .bind(shiftId),
@@ -767,6 +777,22 @@ export class WorkList {
         .prepare(`UPDATE shifts SET credited_submission_id = substr(credited_submission_id, ${MOVING.length + 1}) WHERE ${moving}`)
         .bind(shiftId),
     ];
+  }
+
+  /**
+   * A Shift of the user's changed: if it replaces a segment never clocked out
+   * of whose delete came first, that segment's form counts for it (#207).
+   *
+   * After the Shift is saved, not while it's looked up: a delete handled at the
+   * same moment either landed before this, or finds the Shift itself. And after
+   * it's joined across breaks, so Shifts are compared whole.
+   */
+  async #creditReplacements(userId: number, now: number): Promise<void> {
+    const waiting = await this.db
+      .prepare("SELECT id FROM shifts WHERE user_id = ? AND unfinished_start_at IS NOT NULL AND credited_submission_id IS NOT NULL")
+      .bind(userId)
+      .all<{ id: string }>();
+    for (const { id } of waiting.results) await this.db.batch(this.#moveCredit(id, null, now));
   }
 
   /**
@@ -850,6 +876,9 @@ export class WorkList {
    * own, it's folded in first ({@link #foldReplacement}, #167), or if it was
    * checked by then, takes the Shift's form ({@link #moveCredit}, #187).
    *
+   * Of a segment never clocked out of, only the clock-in is kept, and only when
+   * the Shift still has a form for a replacement to take (#207).
+   *
    * If its Shift is folded into another between the lookup and the delete,
    * nothing is deleted and both run again (#190).
    */
@@ -880,6 +909,16 @@ export class WorkList {
                 AND ${SEGMENT_MOSTLY_WITHIN("o", "shift_segments")} LIMIT 1)
            FROM shift_segments
            WHERE time_activity_id = ?1 AND shift_id = ?3 AND end_at IS NOT NULL AND ${NOT_EDITED_SINCE("?2")}`,
+        )
+        .bind(d.timeActivityId, d.eventAt, known.shift_id),
+      // A finished record that ran past that clock-in had taken the segment's place, so its own times count from now on.
+      this.db
+        .prepare(
+          `UPDATE shifts SET unfinished_start_at = CASE
+             WHEN gone.end_at IS NULL THEN gone.start_at
+             WHEN gone.end_at <= shifts.unfinished_start_at THEN shifts.unfinished_start_at END
+           FROM (SELECT start_at, end_at FROM shift_segments WHERE time_activity_id = ?1 AND shift_id = ?3 AND ${NOT_EDITED_SINCE("?2")}) AS gone
+           WHERE shifts.id = ?3 AND shifts.credited_submission_id IS NOT NULL`,
         )
         .bind(d.timeActivityId, d.eventAt, known.shift_id),
       this.db
