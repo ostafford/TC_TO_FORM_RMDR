@@ -133,10 +133,13 @@ was.
    why. Until step 2 is done, their stories aren't tried against the waiting
    migrations, and the new app's messages about them aren't checked. So read that
    list before going live. If Priya, Sam or Olive is on it, fewer webhooks reach the
-   apps after the migrations too. If everyone an Escalation is about is on it, no
-   Escalation is tried across the go-live. It stops with an error in two cases:
+   apps after the migrations too. If Mia, Ella, Finn and Hugo all are, no Escalation
+   that Quiet Hours hold is tried across the go-live. It stops with an error in
+   three cases:
    - Nobody with a message is left, such as after a fix that adds a message for
      everyone.
+   - No Escalation is left to check, such as after a change to who gets Escalations.
+     `npm test` runs the rehearsal too, so it fails as well until the change is live.
    - Every Admin is left out, as Escalations then have nobody to go to. Changing one
      Admin's entry at a time avoids this: do a go-live and step 2 before the next.
 2. After it, put the commit you deployed (`git rev-parse HEAD`) in

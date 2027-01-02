@@ -130,6 +130,28 @@ describe("what each app should send", () => {
     );
   });
 
+  it("refuses to rehearse when that leaves no Escalation to check, though a Reminder is left", () => {
+    const held = [mia("5:30 PM"), leo("5:30 PM"), priyaAt7("Mia")];
+    const sent = [mia("5:30 PM"), leo("5:30 PM"), priya(["Mia", "9:30 PM"])];
+    const none = [mia("5:30 PM"), leo("5:30 PM"), priya()];
+    for (const [live, today] of [[held, none], [none, held], [held, sent], [sent, held], [sent, none], [none, sent]] as const) {
+      for (const GRACE of ["30", "31"]) {
+        expect(() => planRehearsal(story("live", live), story("today", today, { GRACE }), onLiveApp)).toThrow(
+          "No Escalation is left to rehearse, as these people are left out: Mia.",
+        );
+      }
+    }
+  });
+
+  it("refuses to rehearse when everyone who gets an Escalation is left out, or whoever it's about has gone", () => {
+    const live = story("live", [mia("5:30 PM"), leo("5:30 PM"), priyaAt7("Mia")]);
+    const { role: _, ...staff } = priya();
+    expect(() => planRehearsal(live, story("today", [mia("5:30 PM"), leo("5:30 PM"), staff]), onLiveApp)).toThrow(
+      "No Escalation is left to rehearse, as these people are left out: Priya.",
+    );
+    expect(() => planRehearsal(live, story("today", [leo("5:30 PM"), priya()]), onLiveApp)).toThrow("No Escalation is left to rehearse.");
+  });
+
   it("is today's, in the live words, once a setting both have has changed, but not for a new setting", () => {
     const live = story("live", [mia("5:30 PM")]);
     expect(told(live, story("today", [mia("6:00 PM")], { GRACE: "60" }))).toEqual(["Mia at 6:00 PM, live"]);

@@ -55,6 +55,8 @@ function about({ who, gets }: Due): string[] {
   }
 }
 
+const isEscalation = ({ gets }: Due) => gets.message === "Escalation" || gets.message === "Escalation Summary";
+
 /** All that decides what someone gets, without what the story says they get. */
 const whatDecides = ({ gets: _, day = [], ...rest }: Person) => ({ ...rest, day: day.filter((did) => !("note" in did)) });
 
@@ -66,7 +68,7 @@ function countByApp(story: OwnStory, playing: Set<string>, onLiveApp: (at: strin
   const counts: Counts = new Map();
   for (const due of allDue(story).flatMap((d) => among(playing, d))) {
     for (const name of about(due)) {
-      const kind = due.gets.message.endsWith("Reminder") ? "Reminder" : "Escalation";
+      const kind = isEscalation(due) ? "Escalation" : "Reminder";
       const key = `${kind} to ${due.who.firstName} about ${name}`;
       const count = counts.get(key) ?? { name, live: 0, new: 0 };
       count[onLiveApp(due.gets.at) ? "live" : "new"]++;
@@ -120,5 +122,9 @@ export function planRehearsal(live: OwnStory, today: OwnStory, onLiveApp: (at: s
   const kept = due.flatMap((d) => among(playing, d));
   // It would pass without having checked anything.
   if (leftOut.size && !kept.length) throw new Error(`Everyone who gets a message is left out (${[...leftOut.keys()].join(", ")}), so there's nothing to rehearse.`);
+  // Reminders alone would pass without trying an Escalation (#214).
+  if ([...allDue(live), ...allDue(today)].some(isEscalation) && !kept.some(isEscalation)) {
+    throw new Error(`No Escalation is left to rehearse${leftOut.size ? `, as these people are left out: ${[...leftOut.keys()].join(", ")}` : ""}.`);
+  }
   return { leftOut, due: kept };
 }
