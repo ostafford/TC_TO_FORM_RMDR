@@ -54,9 +54,9 @@ describe("what each app should send", () => {
   });
 
   it("leaves out someone whose day has changed, whichever app would have sent it, and someone gone", () => {
-    const live = story("live", [mia("5:30 PM"), leo("1:30 PM"), { ...leo("5:30 PM"), userId: 4, firstName: "Ava" }, priya(["Mia", "9:30 PM"], ["Leo", "5:30 PM"], ["Ava", "9:30 PM"])]);
-    const today = story("today", [mia("6:30 PM", "6:00 PM"), { ...leo("5:30 PM"), userId: 4, firstName: "Ava" }, priya(["Mia", "10:30 PM"], ["Ava", "9:30 PM"])]);
-    expect(told(live, today)).toEqual(["Ava at 5:30 PM, live", "Priya about Ava at 9:30 PM, live"]);
+    const live = story("live", [mia("5:30 PM"), leo("1:30 PM"), { ...leo("5:30 PM"), userId: 4, firstName: "Ava" }, priya(["Mia", "9:30 PM"], ["Leo", "5:30 PM"], ["Ava", "9:30 PM"], ["Ava", "7:00 AM tomorrow"])]);
+    const today = story("today", [mia("6:30 PM", "6:00 PM"), { ...leo("5:30 PM"), userId: 4, firstName: "Ava" }, priya(["Mia", "10:30 PM"], ["Ava", "9:30 PM"], ["Ava", "7:00 AM tomorrow"])]);
+    expect(told(live, today)).toEqual(["Ava at 5:30 PM, live", "Priya about Ava at 7:00 AM tomorrow, today", "Priya about Ava at 9:30 PM, live"]);
     expect(leftOut(live, today)).toEqual({ Mia: "changed" });
   });
 
@@ -141,6 +141,20 @@ describe("what each app should send", () => {
         );
       }
     }
+  });
+
+  it("refuses to rehearse when that leaves no Escalation to check after the go-live, though an earlier one is left", () => {
+    const sam = (gets: Gets[]): Person => ({ ...priya(), userId: 5, firstName: "Sam", gets });
+    const early = [leo("5:30 PM"), priya(["Leo", "9:30 PM"])];
+    const held = [mia("5:30 PM"), ...early, sam(priyaAt7("Mia").gets!)];
+    const changed = [mia("5:30 PM", "5:01 PM"), ...early, sam(priyaAt7("Mia").gets!)];
+    const none = [mia("5:30 PM"), ...early, sam([])];
+    for (const [live, today] of [[held, changed], [held, none], [none, held]] as const) {
+      expect(() => planRehearsal(story("live", live), story("today", today), onLiveApp)).toThrow(
+        "No Escalation after the go-live is left to rehearse, as these people are left out: Mia.",
+      );
+    }
+    expect(told(story("live", none), story("today", none))).toContain("Priya about Leo at 9:30 PM, live");
   });
 
   it("refuses to rehearse when everyone who gets an Escalation is left out, or whoever it's about has gone", () => {
