@@ -123,9 +123,12 @@ export function planRehearsal(live: OwnStory, today: OwnStory, onLiveApp: (at: s
   const names = [...leftOut.keys()].join(", ");
   // It would pass without having checked anything.
   if (leftOut.size && !kept.length) throw new Error(`Everyone who gets a message is left out (${names}), so there's nothing to rehearse.`);
-  // Reminders alone would pass without trying an Escalation (#214).
-  if ([...allDue(live), ...allDue(today)].some(isEscalation) && !kept.some(isEscalation)) {
-    throw new Error(`No Escalation is left to rehearse${names && `, as these people are left out: ${names}`}.`);
+  // Reminders alone would pass without trying an Escalation (#214), and so would Escalations only the live app sends (#222).
+  const afterGoLive = (d: Due) => isEscalation(d) && !onLiveApp(d.gets.at);
+  for (const [what, matches] of [["Escalation", isEscalation], ["Escalation after the go-live", afterGoLive]] as const) {
+    if ([...allDue(live), ...allDue(today)].some(matches) && !kept.some(matches)) {
+      throw new Error(`No ${what} is left to rehearse${names && `, as these people are left out: ${names}`}.`);
+    }
   }
   return { leftOut, due: kept };
 }
