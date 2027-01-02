@@ -26,6 +26,9 @@ beforeAll(() => {
   }
 }, 90_000);
 
+/** How many records the live app saves, with Ruby's added once she's live. */
+const saved = (others: number, rubys: number) => others + (waiting.includes("Ruby") ? 0 : rubys);
+
 /** The lines naming who is left out at the start, and the list of them at the end. */
 const leftOutLines = (names: string[]) => names.map((name) => ` +${name}: the live commit's story doesn't have them\\n`).join("");
 const leftOutAtTheEnd = (...others: string[]) => `\\nLeft out, so not tried against the waiting migrations: ${others.join(", ")}\\n\\n✓`;
@@ -39,17 +42,15 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
       writeFileSync(join(copy, "migrations/9999_made_up.sql"), "CREATE TABLE made_up (id INTEGER);");
     });
     expect(status, output).toBe(0);
-    // Ruby adds a Shift with a break once she's live.
-    const ruby = waiting.includes("Ruby") ? 0 : 1;
     if (waiting.length) {
       expect(output).toMatch(new RegExp(`\\nLeft out until the next go-live, [^\\n]*:\\n${leftOutLines(waiting)}\\n`));
       expect(output).toMatch(new RegExp(leftOutAtTheEnd(...waiting)));
     } else expect(output).not.toContain("Left out");
     expect(output).toMatch(/The live app is [0-9a-f]{7}, with \d+ migrations\./);
     expect(output).toMatch(/10:00 PM +The new migrations? runs?: .*9999_made_up\.sql\n/);
-    expect(output).toMatch(new RegExp(`\\n +\\| shifts +${8 + ruby} records before, ${8 + ruby} after\\n`));
+    expect(output).toMatch(new RegExp(`\\n +\\| shifts +${saved(8, 1)} records before, ${saved(8, 1)} after\\n`));
     // The breaks and deleted Shifts (#184).
-    expect(output).toMatch(new RegExp(`\\n +\\| manual_breaks +${1 + ruby} records before, ${1 + ruby} after\\n`));
+    expect(output).toMatch(new RegExp(`\\n +\\| manual_breaks +${saved(1, 1)} records before, ${saved(1, 1)} after\\n`));
     expect(output).toMatch(/\n +\| deleted_records +2 records before, 2 after\n/);
     expect(output).toMatch(/\n +\| made_up +new, 0 records\n/);
     expect(output).toMatch(/10:00 PM +The live app carries on, on the changed database\n/);
@@ -73,7 +74,7 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
           "Ava +5:30 PM Reminder",
           "Leo +1:30 PM Reminder",
           "Ella +5:30 PM Reminder",
-          ...(ruby ? ["Ruby +nothing"] : []),
+          ...(waiting.includes("Ruby") ? [] : ["Ruby +nothing"]),
           'Finn +5:30 PM "still clocked in" Reminder',
           "Gus +nothing",
           "Hugo +7:01 PM Reminder",
@@ -92,7 +93,7 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     );
     expect(status).not.toBe(0);
     expect(output).toMatch(/9:30 PM +Mia's Escalation is due/);
-    const [segments, shifts] = waiting.includes("Ruby") ? [8, 8] : [10, 9];
+    const [segments, shifts] = [saved(8, 2), saved(8, 1)];
     expect(output).toContain(`At 10:00 PM, the new migrations damaged what the live app had saved:\nshift_segments: 1 of its ${segments} records was lost or changed (${segments} before, ${segments - 1} after).`);
     expect(output).toMatch(new RegExp(`\\nshifts +${shifts} records before, ${shifts} after\\n`));
     expect(output).not.toContain("carries on");

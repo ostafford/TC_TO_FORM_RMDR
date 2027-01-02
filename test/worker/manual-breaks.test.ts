@@ -1266,6 +1266,61 @@ describe("a break recorded a few seconds from the Shift Segments around it (#227
     });
   });
 
+  describe("a wrong break deleted once the right one was added, its start a few seconds later", () => {
+    const addRight = async () => {
+      await brk("admin_add", "br-1", LUNCH, syd(12, 10));
+      await brk("admin_add", "br-2", LUNCH + 2, ONE);
+    };
+
+    it("gives one Shift, with one Reminder", async () => {
+      await segment("clock_out", "ta-1", START, LUNCH);
+      await segment("clock_out", "ta-2", ONE, FIVE);
+      await addRight();
+      await deleteBreak(FIVE + MINUTE);
+      await h.tick(FIVE + GRACE);
+      await h.tick(syd(18));
+      expect(remindedOf()).toEqual([DAY]);
+    });
+
+    it("counts a form sent before the Shift was deleted and added again (#207)", async () => {
+      await segment("clock_in", "ta-old", START);
+      await h.webhook(formSubmission({ formSubmissionId: "s-1", formId: FORM_ID, submittingUserId: user, submissionTimestamp: syd(16) }));
+      await h.webhook(deletion({ userId: user, id: "ta-old", at: syd(16, 1) }));
+      // Each part is too short to be the whole Shift's replacement on its own.
+      await segment("admin_add", "ta-1", syd(9, 50), syd(10, 20));
+      await segment("admin_add", "ta-2", syd(10, 35), FIVE);
+      await brk("admin_add", "br-1", syd(10, 20), syd(10, 25));
+      await brk("admin_add", "br-2", syd(10, 20) + 2, syd(10, 35));
+      await deleteBreak(FIVE + MINUTE);
+      await h.tick(FIVE + GRACE);
+      expect(h.ct.dms).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["the open one saved first", [undefined, ONE]],
+    ["the finished one saved first", [ONE, undefined]],
+  ])("of two breaks with the same start, the finished one sets the end: %s", async (_, ends) => {
+    await segment("clock_out", "ta-1", START, LUNCH - 1);
+    for (const [i, end] of ends.entries()) await brk("admin_add", `br-${i}`, LUNCH, end);
+    await h.tick(ONE + GRACE);
+    expect(remindedOf()).toEqual(["Shift: Tue 6 Oct, 9:00 am – 1:00 pm"]);
+    expect(h.ct.dms[0]?.text).not.toContain("still running");
+  });
+
+  // Nobody took a break between the two segments before it, or the two after it.
+  it.each([
+    ["before", [[START, LUNCH - 3], [LUNCH - 2, LUNCH], [ONE, FIVE]], ["Shift: Tue 6 Oct, 11:59 am – 5:00 pm"]],
+    ["after", [[START, LUNCH], [ONE, ONE + 2], [ONE + 4, FIVE]], ["Shift: Tue 6 Oct, 9:00 am – 1:00 pm", "Shift: Tue 6 Oct, 1:00 pm – 5:00 pm"]],
+  ])("only the nearest of two segments in a row %s a break joins across it", async (_, segments, shifts) => {
+    for (const [i, [start, end]] of segments.entries()) await segment("clock_out", `ta-${i}`, start!, end);
+    await brk("clock_out", "br-1", LUNCH, ONE);
+    await h.tick(FIVE + GRACE);
+    await h.tick(syd(18));
+    expect(h.ct.dms).toHaveLength(2);
+    expect(remindedOf()).toEqual(expect.arrayContaining(shifts));
+  });
+
   it("a break over before the clock-out isn't one the Shift ran into", async () => {
     await segment("clock_out", "ta-1", START, LUNCH);
     await brk("admin_add", "br-1", LUNCH - 3, LUNCH - 1);

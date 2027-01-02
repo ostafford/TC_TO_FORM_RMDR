@@ -148,13 +148,16 @@ const STILL_STARTS_AT = (id: string, start: string) => `(SELECT start_at FROM ma
 /** How far apart a Shift Segment and a manual break may be recorded and still meet, either way: Connecteam's own records can be a second apart (#227). */
 const BREAK_GAP_SECONDS = 5;
 
+/** Whether two times, SQL values, are within {@link BREAK_GAP_SECONDS}. An index on `time` can serve it. */
+const NEAR = (time: string, other: string) => `${time} BETWEEN ${other} - ${BREAK_GAP_SECONDS} AND ${other} + ${BREAK_GAP_SECONDS}`;
+
 /**
  * Whether a Shift Segment and a manual break meet, `first` ending where `second`
  * starts (ADR-0001). Both are rows with a start and an end. `second` must also
  * start and end no earlier than `first`, so one only seconds long can't meet the wrong side.
  */
 const MEETS = (first: string, second: string) =>
-  `(${second}.start_at BETWEEN ${first}.end_at - ${BREAK_GAP_SECONDS} AND ${first}.end_at + ${BREAK_GAP_SECONDS}
+  `(${NEAR(`${second}.start_at`, `${first}.end_at`)}
     AND ${first}.start_at <= ${second}.start_at AND (${second}.end_at IS NULL OR ${first}.end_at <= ${second}.end_at))`;
 
 /** When the manual break a Shift Segment ran into started, or `NULL` for none: the closest that {@link MEETS} it, or the later of two as close. */
@@ -165,7 +168,7 @@ const BREAK_AFTER = (userId: string, segment: string) =>
 /** The user's Shifts a manual break starting at `at` may be the end of: two, while a record and its replacement are both there (#202). `userId` and `at` are parameters. */
 const SHIFTS_ENDING_NEAR = (userId: string, at: string) =>
   `(SELECT ending.shift_id FROM shift_segments ending JOIN shifts owner ON owner.id = ending.shift_id
-    WHERE owner.user_id = ${userId} AND ending.end_at BETWEEN ${at} - ${BREAK_GAP_SECONDS} AND ${at} + ${BREAK_GAP_SECONDS})`;
+    WHERE owner.user_id = ${userId} AND ${NEAR("ending.end_at", at)})`;
 
 /**
  * How long after the clock-in of a segment never clocked out of its replacement
@@ -565,18 +568,23 @@ export class WorkList {
 
   /**
    * A manual break was deleted: any Shift it started from no longer runs
-   * through it. A break never recorded changes no Shift, but its delete is
+   * through it, and may run into another a few seconds away, so it's joined
+   * across that one (#227). A break never recorded changes no Shift, but its delete is
    * remembered (#151). A delete older than the break's last delivery changes
    * no Shift either (#155).
    */
   async deleteBreak(d: RecordDelete, opts: { gracePeriodMinutes: number; now: number }): Promise<void> {
     await this.#rememberDelete(d);
-    await this.#changeBreak(d.timeActivityId, (was) => [
+    const graceSeconds = opts.gracePeriodMinutes * 60;
+    const was = await this.#changeBreak(d.timeActivityId, (was) => [
       this.db
         .prepare(`DELETE FROM manual_breaks WHERE time_activity_id = ?1 AND ${NOT_EDITED_SINCE("?2")} AND ${STILL_STARTS_AT("?1", "?3")}`)
         .bind(d.timeActivityId, d.eventAt, was?.start_at ?? null),
-      ...(was ? this.#refreshTimes({ userId: was.user_id, endingNear: was.start_at }, opts.gracePeriodMinutes * 60, opts.now) : []),
+      ...(was ? this.#refreshTimes({ userId: was.user_id, endingNear: was.start_at }, graceSeconds, opts.now) : []),
     ]);
+    if (!was) return;
+    await this.#joinAcrossBreaks(was.user_id, graceSeconds, opts.now);
+    await this.#creditReplacements(was.user_id, opts.now);
   }
 
   /**
@@ -584,23 +592,26 @@ export class WorkList {
    * `null` for one not recorded. Any Shift it started from is found by that old
    * start, so `change` must do nothing unless the break {@link STILL_STARTS_AT}
    * it. If another delivery moved it in between, both run again (#201).
+   * Returns the break as it was.
    */
-  async #changeBreak(id: string, change: (was: BreakStart | null) => D1PreparedStatement[]): Promise<void> {
-    for (let i = 0; !(await this.#tryChangeBreak(id, change)); i++) {
-      // Failing the delivery makes Connecteam send it again.
-      if (i === MAX_LOOKUPS) throw new Error("a manual break kept moving while it was changed");
+  async #changeBreak(id: string, change: (was: BreakStart | null) => D1PreparedStatement[]): Promise<BreakStart | null> {
+    for (let i = 0; i <= MAX_LOOKUPS; i++) {
+      const { was, changed } = await this.#tryChangeBreak(id, change);
+      if (changed) return was;
     }
+    // Failing the delivery makes Connecteam send it again.
+    throw new Error("a manual break kept moving while it was changed");
   }
 
-  /** Look up a manual break and change it. `false`, with nothing changed, when it moved in between. */
-  async #tryChangeBreak(id: string, change: (was: BreakStart | null) => D1PreparedStatement[]): Promise<boolean> {
+  /** Look up a manual break and change it. Not `changed`, with nothing saved, when it moved in between. */
+  async #tryChangeBreak(id: string, change: (was: BreakStart | null) => D1PreparedStatement[]): Promise<{ was: BreakStart | null; changed: boolean }> {
     const was = await this.db.prepare("SELECT user_id, start_at FROM manual_breaks WHERE time_activity_id = ?").bind(id).first<BreakStart>();
     const [r] = await this.db.batch<{ current: number }>([
       // First, as the change itself moves the start.
       this.db.prepare(`SELECT ${STILL_STARTS_AT("?1", "?2")} AS current`).bind(id, was?.start_at ?? null),
       ...change(was),
     ]);
-    return r!.results[0]!.current === 1;
+    return { was, changed: r!.results[0]!.current === 1 };
   }
 
   /**
@@ -634,18 +645,25 @@ export class WorkList {
     for (let i = 0; i < MAX_JOINS; i++) {
       const pair = await this.db
         .prepare(
+          // Materialized, so the costly tests run only on pairs to join, and not for every segment.
           `WITH part AS MATERIALIZED (
              SELECT ss.shift_id, ss.start_at, ss.end_at FROM shifts s JOIN shift_segments ss ON ss.shift_id = s.id
              WHERE s.user_id = ?1 AND s.deleted_at IS NULL
-           )
-           SELECT IIF(fold_later, earlier, later) AS keep, IIF(fold_later, later, earlier) AS fold
-           FROM (
-             SELECT before.shift_id AS earlier, after.shift_id AS later, b.start_at AS break_at,
-                    ${FOLDABLE("after.shift_id")} AS fold_later, ${FOLDABLE("before.shift_id")} AS fold_earlier
+           ), pair AS MATERIALIZED (
+             SELECT before.shift_id AS earlier, after.shift_id AS later, before.end_at AS before_end, after.start_at AS after_start,
+                    b.start_at, b.end_at
              FROM part before
              JOIN manual_breaks b ON b.user_id = ?1 AND b.start_at = ${BREAK_AFTER("?1", "before")}
              JOIN part after ON ${MEETS("b", "after")}
              WHERE after.shift_id != before.shift_id
+           )
+           SELECT IIF(fold_later, earlier, later) AS keep, IIF(fold_later, later, earlier) AS fold
+           FROM (
+             SELECT earlier, later, start_at AS break_at, ${FOLDABLE("pair.later")} AS fold_later, ${FOLDABLE("pair.earlier")} AS fold_earlier
+             FROM pair
+             -- Of segments in a row on one side of the break, only the nearest meets it: nothing joins the others to it.
+             WHERE NOT EXISTS (SELECT 1 FROM part nearer WHERE ${MEETS("nearer", "pair")} AND nearer.start_at >= pair.before_end AND nearer.end_at > pair.before_end)
+               AND NOT EXISTS (SELECT 1 FROM part nearer WHERE ${MEETS("pair", "nearer")} AND nearer.end_at <= pair.after_start AND nearer.start_at < pair.after_start)
            )
            WHERE fold_later OR fold_earlier
            ORDER BY break_at LIMIT 1`,
@@ -885,7 +903,10 @@ export class WorkList {
              FROM (SELECT shift_id, MAX(start_at) AS start_at, MAX(end_at) AS end_at, MAX(end_at IS NULL) AS still_open
                    FROM shift_segments WHERE shift_id IN ${idsFrom(5)} GROUP BY shift_id) AS seg
              JOIN shifts owner ON owner.id = seg.shift_id
-             LEFT JOIN manual_breaks b ON b.user_id = owner.user_id AND b.start_at = ${BREAK_AFTER("owner.user_id", "seg")}
+             -- Of two with the same start, a finished one: the other would keep the Shift open.
+             LEFT JOIN manual_breaks b ON b.time_activity_id = (
+               SELECT time_activity_id FROM manual_breaks WHERE user_id = owner.user_id AND start_at = ${BREAK_AFTER("owner.user_id", "seg")}
+               ORDER BY end_at DESC LIMIT 1)
            ) AS r
            WHERE shifts.id = r.shift_id AND shifts.status IN (${RETIMED})
              -- Treated as ended at its planned end (#24): still open, it stays so ended.
@@ -1081,11 +1102,9 @@ export class WorkList {
       .prepare(
         `SELECT
            EXISTS (SELECT 1 FROM shift_segments WHERE shift_id = ?1 AND end_at IS NULL) AS clocked_in,
-           EXISTS (
-             SELECT 1 FROM (SELECT MAX(start_at) AS start_at, MAX(end_at) AS end_at FROM shift_segments WHERE shift_id = ?1) last
+           (SELECT COUNT(*) > 0 AND MAX(b.end_at) IS NULL FROM (SELECT MAX(start_at) AS start_at, MAX(end_at) AS end_at FROM shift_segments WHERE shift_id = ?1) last
              JOIN shifts s ON s.id = ?1
              JOIN manual_breaks b ON b.user_id = s.user_id AND b.start_at = ${BREAK_AFTER("s.user_id", "last")}
-             WHERE b.end_at IS NULL
            ) AS on_break`,
       )
       .bind(shiftId)
