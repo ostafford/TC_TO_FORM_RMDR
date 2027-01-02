@@ -1,15 +1,19 @@
 # A Shift spans manual breaks
 
-Connecteam ends the open record when a manual break starts and opens a new one, with a new id, when the worker resumes (tested live 2026-10-18). We define a **Shift** as the whole working stretch instead: Shift Segments that meet a manual break exactly at both ends count as one Shift. So a worker who takes lunch owes one Compliance Form, and gets no Reminder during the break. A Shift that ends in a break with no resume ends at the break's end, so the break doesn't use up the Grace Period.
+Connecteam ends the open record when a manual break starts and opens a new one, with a new id, when the worker resumes (tested live 2026-10-18). We define a **Shift** as the whole working stretch instead: Shift Segments that meet a manual break within 5 seconds at both ends count as one Shift. So a worker who takes lunch owes one Compliance Form, and gets no Reminder during the break. A Shift that ends in a break with no resume ends at the break's end, so the break doesn't use up the Grace Period.
 
 ## Considered Options
 
 - **Each Connecteam record is a Shift**: simplest to build, but it asks for two forms on an ordinary day and can send a Reminder mid-lunch.
-- **Join records separated by any gap under N minutes**: catches manual re-clock-ins, but it delays every Reminder by N and merges genuine split shifts (morning plus evening). Rejected for guessing; the break is Connecteam's own explicit signal.
+- **Join records separated by any gap under N minutes**: catches manual re-clock-ins, but it delays every Reminder by N and merges genuine split shifts (morning plus evening). Rejected for guessing; the break is Connecteam's own explicit signal. The 5 seconds in the decision aren't this: they still need that break.
 
 ## Consequences
 
-The join is by timestamps only: nothing in the data links a break to its Shift Segments by id. A break an admin adds later splits a finished record into new ids, so the state must map those back to the Shift already checked rather than start a second check.
+The join is by timestamps only: nothing in the data links a break to its Shift Segments by id.
+
+The times don't always match to the second (#227). Clocked by hand on 2027-01-02, a break began a second after the segment before it ended, and the next segment began a second after the break did ([finding](../research/time-clock-history.md)). Joining only exact matches made two Shifts of it, and sent a Reminder during the break. So a segment and a break meet when they're 5 seconds or less apart, either way: room beyond the one second seen, and far below a minute, so a resume a minute late still starts a new Shift. If a segment ends near two breaks, it ran into the closest. The order is always segment, break, segment, so a part only seconds long can't meet the wrong side.
+
+A break an admin adds later splits a finished record into new ids, so the state must map those back to the Shift already checked rather than start a second check.
 
 The webhook announces a break only through ordinary events (tested live 2026-10-21, #23). Starting one sends the segment's plain `clock_out`, indistinguishable from a real clock-out, then a `clock_in` with `activityType: "manual_break"`. So the integration records `manual_break` deliveries and re-decides a Shift's end after each one, rather than trusting the first `clock_out`. A break an admin adds later sends only the split's `admin_edit` and `admin_add`, nothing for the break, so a new record starting inside a Shift already checked maps back to it by time.
 
