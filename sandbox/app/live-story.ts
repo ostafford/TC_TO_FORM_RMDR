@@ -120,11 +120,12 @@ export function planRehearsal(live: OwnStory, today: OwnStory, onLiveApp: (at: s
   const fromLive = sameSettings ? allDue(live) : allDue(today).map((due) => ({ ...due, expected: inLiveWords }));
   const due = [...fromLive.filter(({ gets }) => onLiveApp(gets.at)), ...allDue(today).filter(({ gets }) => !onLiveApp(gets.at))];
   const kept = due.flatMap((d) => among(playing, d));
+  const names = [...leftOut.keys()].join(", ");
   // It would pass without having checked anything.
-  if (leftOut.size && !kept.length) throw new Error(`Everyone who gets a message is left out (${[...leftOut.keys()].join(", ")}), so there's nothing to rehearse.`);
+  if (leftOut.size && !kept.length) throw new Error(`Everyone who gets a message is left out (${names}), so there's nothing to rehearse.`);
   // Reminders alone would pass without trying an Escalation (#214).
   if ([...allDue(live), ...allDue(today)].some(isEscalation) && !kept.some(isEscalation)) {
-    throw new Error(`No Escalation is left to rehearse${leftOut.size ? `, as these people are left out: ${[...leftOut.keys()].join(", ")}` : ""}.`);
+    throw new Error(`No Escalation is left to rehearse${names && `, as these people are left out: ${names}`}.`);
   }
   return { leftOut, due: kept };
 }
