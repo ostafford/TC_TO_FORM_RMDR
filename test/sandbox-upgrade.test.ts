@@ -1,12 +1,37 @@
 /** `npm run sandbox:upgrade` as a person runs it (#181), in a copy of the repo. It fetches the live commit from GitHub. */
-import { describe, expect, it } from "vitest";
-import { readFileSync, writeFileSync } from "node:fs";
+import { beforeAll, describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { COMPANY } from "../sandbox/app/company.js";
 import { migrate, migrateAndCompare, readMigrations } from "../sandbox/app/database.js";
 import { DATABASES, SETTINGS } from "../sandbox/app/settings.js";
+import { LIVE_COMMIT } from "../sandbox/app/live.js";
+import { checkOut } from "../sandbox/shared/checkout.js";
 import { startSandbox } from "../sandbox/shared/start.js";
 import { replaceIn, runInCopy } from "./sandbox-copy.js";
+
+/** Who is in today's company but not yet in the live commit's, so sits every rehearsal out until the next go-live (#192). */
+let waiting: string[];
+
+beforeAll(() => {
+  const folder = mkdtempSync(join(tmpdir(), "sandbox-live-company-"));
+  try {
+    checkOut(LIVE_COMMIT, ["sandbox"], [fileURLToPath(new URL("..", import.meta.url)), "https://github.com/ostafford/TC_TO_FORM_RMDR"], folder);
+    const live = readFileSync(join(folder, "sandbox/app/company.ts"), "utf8");
+    waiting = COMPANY.map((p) => p.firstName).filter((name) => !live.includes(`firstName: "${name}"`));
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 90_000);
+
+/** How many records the live app saves, with Ruby's added once she's live. */
+const saved = (others: number, rubys: number) => others + (waiting.includes("Ruby") ? 0 : rubys);
+
+/** The lines naming who is left out at the start, and the list of them at the end. */
+const leftOutLines = (names: string[]) => names.map((name) => ` +${name}: the live commit's story doesn't have them\\n`).join("");
+const leftOutAtTheEnd = (...others: string[]) => `\\nLeft out, so not tried against the waiting migrations: ${others.join(", ")}\\n\\n✓`;
 
 describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
   it("goes live in the middle of the night, and everyone still gets the same messages", async () => {
@@ -17,12 +42,15 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
       writeFileSync(join(copy, "migrations/9999_made_up.sql"), "CREATE TABLE made_up (id INTEGER);");
     });
     expect(status, output).toBe(0);
-    expect(output).not.toContain("Left out");
+    if (waiting.length) {
+      expect(output).toMatch(new RegExp(`\\nLeft out until the next go-live, [^\\n]*:\\n${leftOutLines(waiting)}\\n`));
+      expect(output).toMatch(new RegExp(leftOutAtTheEnd(...waiting)));
+    } else expect(output).not.toContain("Left out");
     expect(output).toMatch(/The live app is [0-9a-f]{7}, with \d+ migrations\./);
     expect(output).toMatch(/10:00 PM +The new migrations? runs?: .*9999_made_up\.sql\n/);
-    expect(output).toMatch(/\n +\| shifts +8 records before, 8 after\n/);
+    expect(output).toMatch(new RegExp(`\\n +\\| shifts +${saved(8, 1)} records before, ${saved(8, 1)} after\\n`));
     // The breaks and deleted Shifts (#184).
-    expect(output).toMatch(/\n +\| manual_breaks +1 records before, 1 after\n/);
+    expect(output).toMatch(new RegExp(`\\n +\\| manual_breaks +${saved(1, 1)} records before, ${saved(1, 1)} after\\n`));
     expect(output).toMatch(/\n +\| deleted_records +2 records before, 2 after\n/);
     expect(output).toMatch(/\n +\| made_up +new, 0 records\n/);
     expect(output).toMatch(/10:00 PM +The live app carries on, on the changed database\n/);
@@ -46,6 +74,7 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
           "Ava +5:30 PM Reminder",
           "Leo +1:30 PM Reminder",
           "Ella +5:30 PM Reminder",
+          ...(waiting.includes("Ruby") ? [] : ["Ruby +nothing"]),
           'Finn +5:30 PM "still clocked in" Reminder',
           "Gus +nothing",
           "Hugo +7:01 PM Reminder",
@@ -53,7 +82,7 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
           "Priya +5:30 PM Escalation about Leo, 7:00 AM Escalation Summary naming Mia, Ella, Finn, Hugo",
           "Olive +5:30 PM Escalation about Leo, 7:00 AM Escalation Summary naming Mia, Ella, Finn, Hugo",
           "Ben +nothing",
-        ].join("\\n +") + "\\n\\n✓",
+        ].join("\\n +") + "\\n\\n" + (waiting.length ? "" : "✓"),
       ),
     );
   });
@@ -64,8 +93,9 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     );
     expect(status).not.toBe(0);
     expect(output).toMatch(/9:30 PM +Mia's Escalation is due/);
-    expect(output).toContain("At 10:00 PM, the new migrations damaged what the live app had saved:\nshift_segments: 1 of its 8 records was lost or changed (8 before, 7 after).");
-    expect(output).toMatch(/\nshifts +8 records before, 8 after\n/);
+    const [segments, shifts] = [saved(8, 2), saved(8, 1)];
+    expect(output).toContain(`At 10:00 PM, the new migrations damaged what the live app had saved:\nshift_segments: 1 of its ${segments} records was lost or changed (${segments} before, ${segments - 1} after).`);
+    expect(output).toMatch(new RegExp(`\\nshifts +${shifts} records before, ${shifts} after\\n`));
     expect(output).not.toContain("carries on");
   });
 
@@ -132,12 +162,14 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     expect(passes.status, passes.output).toBe(0);
     for (const { output } of [passes, fails]) {
       expect(output).toMatch(
-        /\nLeft out until the next go-live, so their stories aren't tried against the waiting migrations:\n +Zoe: the live commit's story doesn't have them\n +Zane: the live commit's story doesn't have them\n(?: +(?:Mia|Ella|Finn): a message about them moved from one side of 10:05 PM to the other\n){3}\n/,
+        new RegExp(
+          `\\nLeft out until the next go-live, so their stories aren't tried against the waiting migrations:\\n${leftOutLines(["Zoe", "Zane", ...waiting])}(?: +(?:Mia|Ella|Finn): a message about them moved from one side of 10:05 PM to the other\\n){3}\\n`,
+        ),
       );
     }
     expect(passes.output).not.toMatch(/(Zoe|Zane|Mia|Ella|Finn) (gets|clocks)/);
     expect(passes.output).toMatch(/7:00 AM +Priya and Olive get the Escalation Summary naming Hugo:\n/);
-    expect(passes.output).toMatch(/\nLeft out, so not tried against the waiting migrations: Zoe, Zane, Mia, Ella, Finn\n\n✓/);
+    expect(passes.output).toMatch(new RegExp(leftOutAtTheEnd("Zoe", "Zane", ...waiting, "Mia", "Ella", "Finn")));
 
     expect(fails.status).not.toBe(0);
     expect(fails.output).toContain("Priya: the message at 7:00 AM isn't the Escalation Summary naming Hugo.\n| FORMS NOT SENT (1)\n");
@@ -160,10 +192,10 @@ describe("npm run sandbox:upgrade", { timeout: 120_000 }, () => {
     ]);
 
     expect(passes.status, passes.output).toBe(0);
-    expect(passes.output).toMatch(/\nLeft out until the next go-live, [^\n]*:\n +Hugo: a message about them was added or dropped\n\n/);
+    expect(passes.output).toMatch(new RegExp(`\\nLeft out until the next go-live, [^\\n]*:\\n${leftOutLines(waiting)} +Hugo: a message about them was added or dropped\\n\\n`));
     expect(passes.output).not.toMatch(/Hugo (gets|clocks)/);
     expect(passes.output).toMatch(/7:00 AM +Priya and Olive get the Escalation Summary naming Mia, Ella, Finn:\n/);
-    expect(passes.output).toMatch(/\nLeft out, so not tried against the waiting migrations: Hugo\n\n✓/);
+    expect(passes.output).toMatch(new RegExp(leftOutAtTheEnd(...waiting, "Hugo")));
 
     expect(fails.status).not.toBe(0);
     expect(fails.output).toContain("Priya: the message at 7:00 AM isn't the Escalation Summary naming Mia, Ella, Finn.\n| FORMS NOT SENT (3)\n");

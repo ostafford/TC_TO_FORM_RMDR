@@ -1,5 +1,5 @@
 /**
- * The sandbox's made-up company (#179, #184): twelve people who live through the
+ * The sandbox's made-up company (#179, #184): thirteen people who live through the
  * same day and night. Each entry holds one person's day and every message
  * they should get, so a new story is one new entry. Someone with no `gets`
  * should get nothing. A first name is how the others point at someone, so each
@@ -28,8 +28,8 @@ export interface Person {
 
 export type Does =
   | { at: string; does: "clocks in" | "clocks out" | "sends the Compliance Form" }
-  /** A manual break. Ending it clocks them in again, as a new record. */
-  | { at: string; does: "starts a break" | "ends the break" }
+  /** A manual break. Ending it clocks them in again, as a new record. Its `records` and theirs may not quite meet, as live (#227). */
+  | { at: string; does: "starts a break" | "ends the break"; records?: "a second apart" }
   /** For a Shift with no break: only its latest record is deleted. Added back, it has the same times but is a new record. */
   | { at: string; does: "has the Shift deleted by an Admin" | "has the Shift added back by an Admin" }
   /** The pretend Connecteam has it, but the app is never told. */
@@ -114,6 +114,20 @@ export const COMPANY: Person[] = [
     ],
     // One, for the whole Shift, and nothing at lunch.
     gets: [{ at: "5:30 PM", message: "Reminder", shift: "9:00 am – 5:00 pm" }],
+  },
+  {
+    userId: 509,
+    firstName: "Ruby",
+    lastName: "Makebelieve",
+    directManager: "Priya",
+    day: [
+      { at: "9:00 AM", does: "clocks in" },
+      // Longer than the Grace Period, so a Shift ending here would bring a Reminder.
+      { at: "12:15 PM", does: "starts a break", records: "a second apart" },
+      { at: "1:00 PM", does: "ends the break", records: "a second apart" },
+      { at: "5:00 PM", does: "clocks out" },
+      { at: "5:10 PM", does: "sends the Compliance Form" },
+    ],
   },
   {
     userId: 506,

@@ -100,7 +100,8 @@ function webhooksFor({ firstName, userId, scheduled }: Person) {
     return tell("clock_out");
   };
 
-  return (does: TimeClockDoes, time: number): { eventType: string; eventTimestamp: number }[] => {
+  /** `apart` is how many seconds lie between a break's record and the Shift Segment's. */
+  return (does: TimeClockDoes, time: number, apart: number): { eventType: string; eventTimestamp: number }[] => {
     switch (does) {
       case "clocks in":
         return [clockIn(time)];
@@ -108,10 +109,10 @@ function webhooksFor({ firstName, userId, scheduled }: Person) {
         return [clockOut(time)];
       case "starts a break":
         onBreak = { id: `${firstName}-break-${++breaks}`, start: time };
-        return [clockOut(time), manualBreak({ ...base, ...onBreak, eventType: "clock_in" })];
+        return [clockOut(time - apart), manualBreak({ ...base, ...onBreak, eventType: "clock_in" })];
       case "ends the break": {
         if (!onBreak) throw new Error(`${firstName} isn't on a break.`);
-        const ended = manualBreak({ ...base, ...onBreak, end: time, eventType: "clock_out" });
+        const ended = manualBreak({ ...base, ...onBreak, end: time - apart, eventType: "clock_out" });
         onBreak = undefined;
         return [ended, clockIn(time)];
       }
@@ -205,7 +206,7 @@ export async function playCompany(sandbox: Sandbox, say: (line: string) => void,
         });
         continue;
       }
-      const payloads = toldBy(did.does, time);
+      const payloads = toldBy(did.does, time, "records" in did ? 1 : 0);
       steps.push({
         at: time,
         what,

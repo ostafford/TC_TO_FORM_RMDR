@@ -53,6 +53,9 @@ describe("npm run sandbox", { timeout: 60_000 }, () => {
     expect(first.output).toMatch(/12:30 PM\s+Ella starts a break\n[^]* 1:00 PM\s+Ella ends the break\n/);
     expect(first.output).toMatch(reminder("5:30 PM", "Ella"));
     expect(first.output.match(/Hi Ella/g)).toHaveLength(1);
+    // Ruby's break, its records a second from hers, outlasts the Grace Period, and is part of her one Shift too.
+    expect(first.output).toMatch(/12:15 PM\s+Ruby starts a break\n[^]* 1:00 PM\s+Ruby ends the break\n[^]* 5:10 PM\s+Ruby sends the Compliance Form\n/);
+    expect(first.output).not.toContain("Hi Ruby");
     // Finn is told he's still clocked in, once.
     expect(first.output).toMatch(/5:30 PM +Finn gets the "still clocked in" Reminder:\n +\| Hi Finn 👋\n +\|\n +\| You're still clocked in, [^]*?Shift: \w{3} \d{1,2} \w{3,4}, 9:00 am, scheduled to end 5:00 pm\n/);
     expect(first.output).toMatch(/8:00 PM\s+Finn clocks out\n/);
@@ -74,7 +77,7 @@ describe("npm run sandbox", { timeout: 60_000 }, () => {
       ),
     );
     expect(first.output.match(/MISSING COMPLIANCE FORMS/g)).toHaveLength(2);
-    expect(first.output).not.toMatch(/- (Ava|Noah|Leo|Gus) /);
+    expect(first.output).not.toMatch(/- (Ava|Noah|Leo|Ruby|Gus) /);
 
     expect(first.output.slice(first.output.indexOf("Who got what:"))).toMatch(
       new RegExp(
@@ -84,6 +87,7 @@ describe("npm run sandbox", { timeout: 60_000 }, () => {
           "Ava +5:30 PM Reminder",
           "Leo +1:30 PM Reminder",
           "Ella +5:30 PM Reminder",
+          "Ruby +nothing",
           'Finn +5:30 PM "still clocked in" Reminder',
           "Gus +nothing",
           "Hugo +7:01 PM Reminder",

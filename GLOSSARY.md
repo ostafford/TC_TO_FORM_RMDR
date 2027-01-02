@@ -72,7 +72,7 @@ _Avoid_: admin channel
 
 ## Relationships
 
-- A **Shift** is one or more **Shift Segments**: a Shift Segment that ends exactly when a manual break starts and the Shift Segment that starts exactly when that break ends belong to the same Shift
+- A **Shift** is one or more **Shift Segments**: a Shift Segment that ends within 5 seconds of a manual break's start and the Shift Segment that starts within 5 seconds of that break's end belong to the same Shift
 - A **Shift** has at most one **Missed Form**
 - A Compliance Form submission counts toward at most one **Shift**; each Shift needs its own
 - A **Missed Form** produces one **Reminder**, an optional **Reminder Task**, and at most one **Escalation**

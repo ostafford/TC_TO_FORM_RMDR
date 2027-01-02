@@ -20,10 +20,21 @@ All four questions are about webhook *deliveries*, which the API can't show afte
 
 **Which clock-ins carry `schedulerShiftId`:** of 9 linked segments, 7 started from mobile, 1 from NFC and 1 from PC; none from the API (264 segments) or the dashboard (153). That fits "a clock-in from a Scheduled Shift fills it", and it shows NFC and PC clock-ins can too. It doesn't show that a *general* mobile clock-in leaves it out: 29 mobile segments are unlinked, but whether any of those had a Scheduled Shift isn't known.
 
+**Breaks clocked by hand can be a second off (added 2027-01-02, #227).** A live test on commit `0abaae2`, clocked by hand:
+
+| Record | From | To |
+| :-- | :-- | :-- |
+| Shift Segment | 8:10:03 pm | 8:17:01 pm |
+| Manual break | 8:17:02 pm | 8:18:16 pm |
+| Shift Segment | 8:18:17 pm | 8:19:27 pm |
+
+So a break doesn't always sit exactly between its segments. The 97 of 101 above say little about this: 417 of the 464 segments (264 from the API, 153 from the dashboard) weren't clocked by hand.
+
 ## What it means for the Worker
 
 - **Auto clock-outs need nothing special.** The Worker reads `isAutoClockOut` but ends the Shift at the recorded `end.timestamp` whatever the source (Spec: "Connecteam's own auto clock-out ... is an ordinary Shift end").
-- **Nothing here changes the code.** A dashboard edit arriving as one `admin_edit` matches what the fake sends. A `requestId` shared by a `clock_in` and an `auto_clock_out` hours apart is the case the de-dup key already allows for (Spec: "`requestId` alone isn't unique").
+- **Breaks are joined within 5 seconds, not exactly** (#227, [ADR-0001](../adr/0001-a-shift-spans-manual-breaks.md)).
+- **Nothing else here changes the code.** A dashboard edit arriving as one `admin_edit` matches what the fake sends. A `requestId` shared by a `clock_in` and an `auto_clock_out` hours apart is the case the de-dup key already allows for (Spec: "`requestId` alone isn't unique").
 
 ## Sources
 

@@ -339,6 +339,26 @@ describe("the records around a Shift", () => {
     expect(h.ct.dms).toEqual([]);
   });
 
+  it.each([
+    ["a second after its clock-out", 1, 0],
+    ["a second before it", -1, 0],
+    ["5 seconds after it", 5, 0],
+    ["6 seconds after it, so the Shift isn't on it", 6, 1],
+  ])("an open break that starts %s: %i", async (_, gap, removed) => {
+    // Submitted, so only its being on the break keeps them both.
+    await h.webhook(clockIn());
+    await submit(START + HOUR);
+    await h.webhook(event("clock_out", { end: START + 2 * HOUR }));
+    await h.webhook(manualBreak({ eventType: "clock_in", userId: JORDAN.userId, id: "br-1", start: START + 2 * HOUR + gap }));
+    expect(await cleanupAt(OLD + DAY)).toMatchObject({ shifts: removed, breaks: removed });
+  });
+
+  it("an open break goes, when only another employee's Shift ends at its start (#227)", async () => {
+    await h.webhook(manualBreak({ eventType: "clock_in", userId: JORDAN.userId, id: "br-1", start: START + 2 * HOUR }));
+    await h.webhook(event("clock_out", { id: "ta-9", userId: ADMIN.userId, end: START + 2 * HOUR }));
+    expect((await cleanupAt(OLD + DAY))?.breaks).toBe(1);
+  });
+
   it("a send no all clear has listed yet stays, and is still listed", async () => {
     await h.webhook(event("clock_out"));
     h.ct.rejectKey();
