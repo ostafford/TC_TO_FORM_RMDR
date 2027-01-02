@@ -140,7 +140,8 @@ was.
      that touches everyone they're about. `npm test` runs the rehearsal too, so it
      fails as well until step 2 is done.
    - No Escalation after the go-live is left to check, such as after a change that
-     touches everyone in the 7:00 AM Escalation Summaries. `npm test` fails then too.
+     touches everyone in the 7:00 AM Escalation Summaries. `npm test` fails then too,
+     until step 2 is done.
    - Every Admin is left out, as Escalations then have nobody to go to. Changing one
      Admin's entry at a time avoids this: do a go-live and step 2 before the next.
 2. After it, put the commit you deployed (`git rev-parse HEAD`) in
